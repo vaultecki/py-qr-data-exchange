@@ -190,7 +190,8 @@ python -m app.cli decrypt --text-file qr_texts.txt -o restored/
 ## Size limits
 
 - Default limit per QR code: ~2953 bytes, adjustable with `--max-size`. After per-part encryption/msgpack/base64 overhead, roughly ~2000 bytes of that is actual compressed payload.
-- No overall limit; content is split across as many QR codes as needed. A 10 KB payload after compression typically needs around 4-5 QR codes at the default size.
+- Content is split across as many QR codes as needed. A 10 KB payload after compression typically needs around 4-5 QR codes at the default size.
+- Hard limits, enforced when generating and when reading: 2953 characters per QR code, 10,000 parts, 256 MiB uncompressed content, 100,000 files and folders.
 
 ## How it works
 
@@ -262,7 +263,13 @@ Part number and total-part count live inside the ciphertext, so nothing about ho
 | `Inconsistent total_parts across parts` | Parts disagree on total count, likely mixed from different transfers |
 | `Decryption failed. Wrong password or corrupted data.` | A part's decryption/authentication failed |
 | `Decompression failed. Parts may be corrupted or come from different encryption runs.` | Parts decrypted individually but didn't reassemble into a valid compressed stream |
-| Unsafe path in archive | A recovered archive member tried to escape the output folder; extraction was refused |
+| `Not a valid QR code text: ...` | The text is too long or doesn't have the structure of this application's QR codes |
+| `Malformed part data: ...` | A part decrypted, but its content is invalid or from an unsupported format version |
+| `Some parts were given more than once` | The same part was passed twice |
+| `Decompressed content is larger than the maximum ...` | The content exceeds the size limit |
+| `Unsafe path in archive: ...` | An archive member tried to escape the output folder; nothing was extracted |
+| `Archive contains a link: ...` | Symbolic and hard links are refused; nothing was extracted |
+| `Folder contains a symbolic link: ...` | Generating refuses symlinks inside a folder; remove the link or select its target directly |
 
 ### Performance
 
@@ -283,6 +290,14 @@ Part number and total-part count live inside the ciphertext, so nothing about ho
 - File/folder contents (encrypted)
 - Part bookkeeping (part number, total-part count) — encrypted, not plaintext
 - Tampering (authenticated encryption per part)
+
+### Handling of untrusted QR codes
+
+Anyone who knows the password can create QR codes, so decrypted content is not trusted either:
+
+- Sizes and the structure of the data are checked before the expensive key derivation where possible.
+- Decompression is limited in output size and memory use.
+- The archive is checked completely before anything is written. Only regular files and folders inside the output folder are accepted; links, device files, sparse files, absolute paths and `..` are refused.
 
 ### What's not hidden
 
@@ -390,9 +405,9 @@ Ruff and mypy then run on every `git commit`; the full test suite runs on `git p
 
 ## FAQ
 
-**What's the maximum payload size?** No hard limit. Content is split into as many QR codes as needed; in practice the limit is how many QR codes you're willing to generate/manage/scan, and how long you're willing to wait for per-part key derivation.
+**What's the maximum payload size?** 256 MiB uncompressed and 10,000 QR codes, see [Size limits](#size-limits). In practice the limit is how many QR codes you're willing to generate/manage/scan, and how long you're willing to wait for per-part key derivation.
 
-**Are QR codes compatible between versions of this tool?** The wire format is versioned (`'v'` field inside the encrypted payload) for future extensibility, but the current format is a clean break from earlier releases — QR codes from older versions are not readable by this version.
+**Are QR codes compatible between versions of this tool?** The wire format is versioned (`'v'` field inside the encrypted payload) for future extensibility, and hasn't changed since v0.3.1; regression tests with QR codes from past releases guard this. QR codes from versions before v0.3.1 are not readable. Neither are old QR codes that contain symbolic or hard links, which are refused for security reasons.
 
 **Can I send multiple files or a whole folder?** Yes; `generate` accepts any number of files and/or directories and bundles them, preserving relative structure, into one encrypted transfer.
 
