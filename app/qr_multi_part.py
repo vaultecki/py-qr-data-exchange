@@ -10,7 +10,7 @@ import os
 import re
 import tarfile
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import msgpack
@@ -77,12 +77,14 @@ class MultiPartQrProcessor:
     @classmethod
     def _build_tar(cls, paths: Sequence[str]) -> bytes:
         """Bundles the given files/directories into an in-memory tar archive."""
+        # Selecting the very same path twice is harmless, so it's just added once.
+        unique_paths = {Path(path).absolute(): Path(path) for path in paths}.values()
+        cls._check_input(unique_paths)
+
         buffer = io.BytesIO()
         # dereference stores hard links as regular files, since links are refused when reading.
         with tarfile.open(fileobj=buffer, mode="w", dereference=True) as tar:
-            # Selecting the very same path twice is harmless, so it's just added once.
-            for p in {Path(path).absolute(): Path(path) for path in paths}.values():
-                cls._refuse_symlinks(p)
+            for p in unique_paths:
                 tar.add(str(p), arcname=p.name)
         tar_bytes = buffer.getvalue()
 
@@ -102,16 +104,40 @@ class MultiPartQrProcessor:
         return tar_bytes
 
     @staticmethod
-    def _refuse_symlinks(folder: Path) -> None:
+    def _check_input(paths: Iterable[Path]) -> None:
         """
-        Refuses symlinks inside a folder, because following them could silently
+        Refuses unsuitable input before any file content is read into memory.
+
+        Symlinks inside a folder are refused, because following them could silently
         include files from anywhere. A link that was selected itself is followed.
         """
-        for root, dirs, files in os.walk(folder):
-            for name in dirs + files:
-                path = Path(root, name)
-                if path.is_symlink():
-                    raise ValueError(f"Folder contains a symbolic link: {path}")
+        total_size = 0
+        total_entries = 0
+        for selected in paths:
+            total_entries += 1
+            files = [selected]
+            if selected.is_dir():
+                files = []
+                for root, dirs, names in os.walk(selected):
+                    # Even empty files take up space in the archive.
+                    total_entries += len(dirs) + len(names)
+                    if total_entries > MAX_ARCHIVE_MEMBERS:
+                        raise ValueError(
+                            f"Content is too large: more than {MAX_ARCHIVE_MEMBERS} "
+                            f"files and folders"
+                        )
+                    for name in dirs + names:
+                        path = Path(root, name)
+                        if path.is_symlink():
+                            raise ValueError(f"Folder contains a symbolic link: {path}")
+                    files += [Path(root, name) for name in names]
+
+            for file in files:
+                total_size += file.stat().st_size
+                if total_size > MAX_ARCHIVE_SIZE:
+                    raise ValueError(
+                        f"Content is too large: more than the maximum of {MAX_ARCHIVE_SIZE} bytes"
+                    )
 
     @staticmethod
     def _max_chunk_size(max_qr_bytes: int) -> int:
@@ -237,7 +263,7 @@ class MultiPartQrProcessor:
                 f"QR code text is too long: {len(text)} characters, "
                 f"maximum is {MAX_QR_TEXT_LENGTH}"
             )
-        return base64.b64decode(text)
+        return base64.b64decode(text, validate=True)
 
     @staticmethod
     def _unpack_map(packed: bytes, expected_keys: set[str]) -> dict:
@@ -437,6 +463,8 @@ class MultiPartQrProcessor:
             raise ArchiveError(f"Unsafe path in archive: {name!r}")
         if member.size < 0:
             raise ArchiveError(f"Invalid size in archive: {name!r}")
+        if member.isdir() and member.size != 0:
+            raise ArchiveError(f"Folder in archive has unexpected data: {name!r}")
         if member.issym() or member.islnk():
             raise ArchiveError(f"Archive contains a link: {name!r}")
         is_regular = member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.issparse()

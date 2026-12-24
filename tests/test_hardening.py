@@ -125,6 +125,8 @@ def test_valid_inner_data_is_accepted(password):
     {**VALID_INNER, "x": 1},
     {**VALID_INNER, "v": 2},
     {**VALID_INNER, "v": True},
+    {**VALID_INNER, "p": True},
+    {**VALID_INNER, "t": True},
     {**VALID_INNER, "p": 0},
     {**VALID_INNER, "p": -1},
     {**VALID_INNER, "p": 2},
@@ -398,3 +400,58 @@ def test_existing_symlink_in_output_folder_is_not_followed_outside(tmp_path):
         MultiPartQrProcessor.extract_tar(tar_bytes, out)
     assert not list(outside.iterdir())
     assert not (out / "good.txt").exists()
+
+
+# --- strict input checks ---
+
+@pytest.mark.parametrize("character", ["#", "!", "-", "_", "\0", "ä"])
+def test_invalid_base64_characters_are_refused(tmp_path, password, monkeypatch, character):
+    text = make_qr_texts(tmp_path, password)[0]
+    monkeypatch.setattr(
+        CryptoUtils, "derive_key", lambda *a, **k: pytest.fail("not refused early enough")
+    )
+    for damaged in (character + text, text[:50] + character + text[50:], text + character):
+        assert MultiPartQrProcessor.is_valid_qr_part(damaged) is False
+        with pytest.raises(DecryptionError, match="Not a valid QR code text"):
+            MultiPartQrProcessor.decrypt_part(damaged, password)
+
+
+def test_folders_with_data_are_refused(tmp_path):
+    tar_bytes = make_tar(GOOD_FILE, ("folder", tarfile.DIRTYPE, {"size": 512}))
+    assert_refused(tar_bytes, tmp_path / "out", "unexpected data")
+
+
+@pytest.mark.parametrize("as_folder", [True, False])
+def test_generate_refuses_too_much_content_before_reading_it(
+    tmp_path, monkeypatch, password, as_folder
+):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    files = [folder / "a.bin", folder / "b.bin"]
+    for file in files:
+        # Sparse, so this takes no disk space. Each file alone is within the limit.
+        with file.open("wb") as f:
+            f.truncate(qr_multi_part.MAX_ARCHIVE_SIZE // 2 + 1)
+    monkeypatch.setattr(
+        qr_multi_part.tarfile, "open", lambda *a, **k: pytest.fail("not refused early enough")
+    )
+    paths = [str(folder)] if as_folder else [str(f) for f in files]
+    with pytest.raises(ValueError, match="too large"):
+        MultiPartQrProcessor.serialize_paths(paths, password, 2953)
+
+
+def test_generate_counts_files_before_reading_them(tmp_path, monkeypatch, password):
+    folder = tmp_path / "folder"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "a").touch()
+    (folder / "sub" / "b").touch()
+
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_MEMBERS", 4)
+    assert len(roundtrip([folder], password, tmp_path / "out")) == 2
+
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_MEMBERS", 3)
+    monkeypatch.setattr(
+        qr_multi_part.tarfile, "open", lambda *a, **k: pytest.fail("not refused early enough")
+    )
+    with pytest.raises(ValueError, match="more than 3 files and folders"):
+        MultiPartQrProcessor.serialize_paths([str(folder)], password, 2953)
