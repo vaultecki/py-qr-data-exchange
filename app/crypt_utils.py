@@ -19,9 +19,11 @@ class CryptoError(Exception):
 
 
 class CryptoUtils:
-    # Default security parameters (sane defaults)
-    DEFAULT_OPSLIMIT = nacl.pwhash.argon2i.OPSLIMIT_MODERATE
-    DEFAULT_MEMLIMIT = nacl.pwhash.argon2i.MEMLIMIT_MODERATE
+    # Part of the wire format: QR codes don't store these values, so changing them makes
+    # every existing QR code unreadable. That's why they are spelled out instead of using
+    # PyNaCl's MODERATE constants (same values today), which could change with an update.
+    DEFAULT_OPSLIMIT = 6
+    DEFAULT_MEMLIMIT = 128 * 1024 * 1024
 
     @staticmethod
     def generate_salt() -> bytes:

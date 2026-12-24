@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 
 import msgpack
-import nacl.pwhash
 import pytest
 from helpers import qr_reader_available
 
@@ -31,9 +30,15 @@ CASES = ["single_file", "multi_part", "folder", "current_dir"]
 
 @pytest.fixture
 def production_argon2i(monkeypatch, fast_argon2i):
-    """Real QR codes use MODERATE, unlike the rest of the test session."""
-    monkeypatch.setattr(CryptoUtils, "DEFAULT_OPSLIMIT", nacl.pwhash.argon2i.OPSLIMIT_MODERATE)
-    monkeypatch.setattr(CryptoUtils, "DEFAULT_MEMLIMIT", nacl.pwhash.argon2i.MEMLIMIT_MODERATE)
+    """Undoes the cheap parameters that the rest of the test session uses."""
+    opslimit, memlimit = fast_argon2i
+    monkeypatch.setattr(CryptoUtils, "DEFAULT_OPSLIMIT", opslimit)
+    monkeypatch.setattr(CryptoUtils, "DEFAULT_MEMLIMIT", memlimit)
+
+
+def test_production_argon2i_parameters_are_unchanged(production_argon2i):
+    assert CryptoUtils.DEFAULT_OPSLIMIT == 6
+    assert CryptoUtils.DEFAULT_MEMLIMIT == 134_217_728
 
 
 def load_release(release):
