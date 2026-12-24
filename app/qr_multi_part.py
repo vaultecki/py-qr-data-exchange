@@ -7,6 +7,7 @@ import logging
 import lzma
 import math
 import os
+import re
 import tarfile
 from collections import Counter
 from collections.abc import Sequence
@@ -24,6 +25,9 @@ logger = logging.getLogger(__name__)
 LZMA_PRESET = 9 | lzma.PRESET_EXTREME
 
 FORMAT_VERSION = 1
+# Every QR code text starts with these characters: they encode a msgpack map with two
+# entries, the key "s" and the header of the salt.
+QR_TEXT_START = re.compile("(?=gqFzxB)")
 
 # Capacity of the largest possible QR code (version 40, error correction L, byte mode).
 MAX_QR_TEXT_LENGTH = 2953
@@ -193,6 +197,11 @@ class MultiPartQrProcessor:
 
         logger.info(f"Created {total_parts} QR code(s)")
         return qr_strings
+
+    @staticmethod
+    def split_texts(text: str) -> list[str]:
+        """Splits several QR code texts that were joined with or without whitespace."""
+        return [part for part in QR_TEXT_START.split("".join(text.split())) if part]
 
     @staticmethod
     def _decode_base64(qr_string: str) -> bytes:

@@ -109,7 +109,7 @@ saved without losing your place in the main window.
 2. Add parts in any order:
    - "Add QR Code File(s)": select QR code images (`.png`/`.jpg`) and/or `.txt` files from "Save All"; multi-select supported.
    - Or drag & drop QR code image/text files onto the "Loaded Parts" area (requires `tkinterdnd2`).
-   - Or paste a QR code's text into the text field and click "Add". Multiple concatenated texts (base64 blobs ending in `==`) are split automatically.
+   - Or paste a QR code's text into the text field and click "Add". Several texts pasted at once are split automatically.
    - The status label shows "X/Y parts loaded" once at least one part has decrypted (Y is only known at that point, since it's encrypted).
 3. "Decrypt and Extract to Folder" is enabled once all parts 1..Y are loaded.
 4. Click it and choose an output folder; all recovered files and folder structure are extracted there.

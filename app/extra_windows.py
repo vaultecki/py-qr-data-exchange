@@ -478,11 +478,8 @@ class ReadTab(ttk.Frame):
         if not text:
             return
 
-        # Support pasting multiple concatenated QR texts at once (base64 blobs end with '==').
-        if len(text) > 2953 and "==" in text:
-            candidates = [part.strip() + "==" for part in text.split("==") if part.strip()]
-        else:
-            candidates = [text]
+        # Support pasting multiple QR texts at once.
+        candidates = qr_multi_part.MultiPartQrProcessor.split_texts(text)
 
         password = self.password_var.get()
 
