@@ -30,6 +30,7 @@ modules:
       # tclTomMath.h (used by _tkinter.c) needs it. Install it manually from
       # the bundled copy.
       - install -Dm644 ../libtommath/tommath.h ${FLATPAK_DEST}/include/tommath.h
+      - install -Dm644 ../license.terms ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}/tcl/license.terms
 
   - name: tk9.0
     sources:
@@ -41,6 +42,7 @@ modules:
     subdir: unix
     post-install:
       - chmod +w ${FLATPAK_DEST}/lib/libtcl9tk9.0.so
+      - install -Dm644 ../license.terms ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}/tk/license.terms
 
   - name: tkinter
     buildsystem: simple

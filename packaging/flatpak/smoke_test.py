@@ -9,7 +9,7 @@ Opens the real GUI once and sends a file through QR code images and back.
 
 import os
 import tempfile
-from importlib.metadata import version
+from importlib.metadata import distributions, version
 from pathlib import Path
 
 import app
@@ -18,6 +18,15 @@ from app import main, service
 # Make sure to test the installed package and not a source folder.
 assert app.__file__.startswith("/app/"), app.__file__
 print("Version:", version("pyqrdataexchange"))
+
+# Everything that is bundled must come with its license text.
+components = [d for d in distributions() if str(d.locate_file("")).startswith("/app/")]
+for dist in components:
+    files = [f.name.lower() for f in dist.files or [] if ".dist-info" in str(f)]
+    assert any("license" in f or "copying" in f for f in files), dist.metadata["Name"]
+for name in ("tcl", "tk"):
+    assert Path("/app/share/licenses", os.environ["FLATPAK_ID"], name, "license.terms").is_file()
+print("Licenses: OK,", len(components), "Python packages")
 
 gui = main.GuiClass()
 gui.root.update()

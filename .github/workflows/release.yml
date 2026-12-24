@@ -4,6 +4,13 @@ on:
   push:
     tags:
       - "v*.*.*"
+  # Tries out the builds without publishing anything.
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "pyproject.toml"
+      - "run_app.py"
+      - ".github/workflows/release.yml"
 
 permissions:
   contents: read
@@ -20,7 +27,12 @@ jobs:
           python-version: "3.12"
 
       - name: Compare tag with the version in the code
-        run: python packaging/check_version.py "$GITHUB_REF_NAME"
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            python packaging/check_version.py "$GITHUB_REF_NAME"
+          else
+            python packaging/check_version.py
+          fi
 
   build-windows:
     name: Build Windows exe
@@ -38,24 +50,63 @@ jobs:
           pip install .[dnd]
           pip install pyinstaller
 
+      # Only needed for videos. The app reads images, so there is no need to ship FFmpeg.
+      - name: Remove FFmpeg from OpenCV
+        shell: python
+        run: |
+          import sysconfig
+          from pathlib import Path
+          files = list(Path(sysconfig.get_path("platlib"), "cv2").glob("opencv_videoio_ffmpeg*.dll"))
+          assert files, "nothing to remove"
+          for file in files:
+              print("Removing", file)
+              file.unlink()
+
+      - name: Collect license texts
+        run: python packaging/collect_licenses.py THIRD-PARTY-LICENSES.txt pyqrdataexchange[dnd] pyinstaller setuptools
+
       - name: Build exe
         run: >
           pyinstaller --onefile --windowed
           --name PyQRDataExchange
           --icon packaging/icon/icon.ico
           --collect-all tkinterdnd2
+          --add-data "LICENSE;."
+          --add-data "THIRD-PARTY-LICENSES.txt;."
           run_app.py
 
       - name: Rename artifact with version
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           mv dist/PyQRDataExchange.exe "dist/PyQRDataExchange-${version}-windows.exe"
+          mv THIRD-PARTY-LICENSES.txt "dist/PyQRDataExchange-${version}-windows-licenses.txt"
+
+      # The release job only runs if these succeed, so a broken exe isn't published.
+      - name: Start the finished exe
+        shell: pwsh
+        run: |
+          $app = Start-Process (Get-Item dist/*.exe).FullName -PassThru
+          foreach ($second in 1..90) {
+            Start-Sleep -Seconds 1
+            if ($app.HasExited) { throw "The exe stopped with exit code $($app.ExitCode)" }
+            $titles = @(Get-Process PyQRDataExchange* | ForEach-Object MainWindowTitle)
+            if ($titles -ccontains "PyQrDataExchange") { break }
+          }
+          Get-Process PyQRDataExchange* | Stop-Process -Force
+          # An error dialog would have another title.
+          if ($titles -cnotcontains "PyQrDataExchange") { throw "Unexpected windows: $titles" }
+          "The window opened after $second seconds"
+
+      - name: Read QR code images without FFmpeg
+        run: |
+          pip install pytest pytest-timeout
+          python -m pytest -v tests/test_service.py tests/test_compatibility.py
 
       - uses: actions/upload-artifact@v6
         with:
           name: windows-exe
-          path: dist/PyQRDataExchange-*-windows.exe
+          path: dist/PyQRDataExchange-*-windows*
           if-no-files-found: error
 
   build-flatpak:
@@ -102,6 +153,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [build-windows, build-flatpak]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
