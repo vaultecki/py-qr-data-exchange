@@ -21,6 +21,7 @@
     <name>ecki</name>
   </developer>
   <releases>
+    <release version="0.4.4" date="2026-12-24"/>
     <release version="0.4.3" date="2026-12-24"/>
     <release version="0.4.2" date="2026-12-24"/>
     <release version="0.4.0" date="2026-12-24"/>
