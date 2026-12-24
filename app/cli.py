@@ -7,7 +7,9 @@ import logging
 import sys
 from pathlib import Path
 
-from app import qr_multi_part, service
+from qrcode import constants
+
+from app import print_pdf, qr_multi_part, service
 
 logger = logging.getLogger(__name__)
 
@@ -102,18 +104,28 @@ def generate_qr(args):
             logger.error(f"Input path not found: {input_path}")
             return 1
 
+    if not args.print and (args.title or args.date or args.part_numbers):
+        logger.error("--title, --date and --part-numbers can only be used with --print.")
+        return 1
+    try:
+        details = print_pdf.PrintDetails(args.title, args.date, args.part_numbers)
+    except ValueError as e:
+        logger.error(str(e))
+        return 1
+
     # There is no password recovery, so a typo would make the data unreadable.
     password = get_password(args, repeat=True)
     if password is None:
         return 1
 
     try:
-        max_bytes = args.max_size or 2953
+        max_bytes = args.max_size or (service.PRINT_DEFAULT_BYTES if args.print else 2953)
         images, texts = service.generate_qr_from_paths(
             [str(p) for p in input_paths],
             password,
             max_bytes,
             warn_many_parts,
+            service.PRINT_ERROR_CORRECTION if args.print else constants.ERROR_CORRECT_L,
         )
 
         if args.output:
@@ -126,7 +138,13 @@ def generate_qr(args):
             output_name = input_paths[0].stem if len(input_paths) == 1 else "archive"
             output_ext = '.png'
 
-        if len(images) == 1:
+        if args.print:
+            filepath = output_dir / f"{output_name}.pdf"
+            check_not_an_input([filepath], input_paths)
+            filepath.write_bytes(print_pdf.create_pdf(images, details))
+            logger.info(f"PDF with {len(images)} page(s) saved: {filepath}")
+            logger.info("Test the printout by reading it back in before relying on it.")
+        elif len(images) == 1:
             filepath = output_dir / f"{output_name}{output_ext}"
             check_not_an_input([filepath], input_paths)
             images[0].save(str(filepath))
@@ -288,6 +306,9 @@ Examples:
   # Generate QR code(s) from multiple files and/or a folder
   %(prog)s generate -i file_a.txt file_b.pdf some_folder/
 
+  # Create a PDF for a paper backup
+  %(prog)s generate -i keys.txt --print -o backup.pdf
+
   # Read the password from a file, e.g. in scripts
   %(prog)s generate -i small_file.txt --password-file password.txt
 
@@ -332,7 +353,22 @@ Examples:
     generate_parser.add_argument(
         '--max-size',
         type=int,
-        help='Maximum size per QR code in bytes (default: 2953)'
+        help='Maximum size per QR code in bytes (default: 2953, with --print: '
+             f'{service.PRINT_DEFAULT_BYTES})'
+    )
+    print_group = generate_parser.add_argument_group(
+        'printing', f'{print_pdf.VISIBLE_DETAILS_NOTE} They are left out by default.'
+    )
+    print_group.add_argument(
+        '--print',
+        action='store_true',
+        help='Create an A4 PDF for paper backups: one QR code per page, coarser and more '
+             'tolerant of damage, with instructions for restoring'
+    )
+    print_group.add_argument('--title', default='', help='Print this title on every page')
+    print_group.add_argument('--date', action='store_true', help="Print today's date")
+    print_group.add_argument(
+        '--part-numbers', action='store_true', help='Print "Part X of Y" on every page'
     )
     generate_parser.add_argument(
         '--show-text',

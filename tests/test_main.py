@@ -1,13 +1,15 @@
 # Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
+import random
 import tkinter
 from tkinter import font
 
+import pypdfium2
 import pytest
 from helpers import pump_until
 
-from app import extra_windows
+from app import extra_windows, print_pdf, service
 from app import main as main_module
 from app.main import GuiClass
 
@@ -141,7 +143,9 @@ def test_click_button_generate_opens_qr_window_on_success(gui, monkeypatch, tmp_
     opened = {}
     monkeypatch.setattr(
         main_module.extra_windows, "QrWindow",
-        lambda master, images, texts: opened.update(master=master, images=images, texts=texts)
+        lambda master, images, texts, print_details: opened.update(
+            master=master, images=images, texts=texts, print_details=print_details
+        )
     )
 
     gui.generate_tab.click_button_generate()
@@ -168,6 +172,51 @@ def test_click_button_generate_shows_error_on_failure(gui, monkeypatch, tmp_path
     assert pump_until(gui.root, lambda: bool(shown))
     state = str(gui.generate_tab.button_generate.cget("state"))
     assert state == "normal"  # re-enabled after error too
+
+
+def test_print_mode_saves_a_pdf(gui, monkeypatch, tmp_path, password):
+    source = tmp_path / "file.bin"
+    source.write_bytes(random.Random(1).randbytes(1500))
+    pdf = tmp_path / "backup.pdf"
+    monkeypatch.setattr(extra_windows.filedialog, "asksaveasfilename", lambda **k: str(pdf))
+    tab = gui.generate_tab
+    enter_password(gui, password)
+    tab.selected_paths = [str(source)]
+    assert str(tab.print_options[1].cget("state")) == "disabled"
+    tab.check_print.invoke()
+    assert str(tab.print_options[1].cget("state")) == "normal"
+    tab.print_title_var.set(" My title ")
+
+    def windows():
+        return [w for w in gui.root.winfo_children() if isinstance(w, extra_windows.QrWindow)]
+
+    gui.root.deiconify()  # a window can only grab the input if it is visible
+    tab.click_button_generate()
+    assert pump_until(gui.root, windows)
+    [window] = windows()
+    assert window.print_details == print_pdf.PrintDetails("My title")
+    assert max(len(text) for text in window.qr_texts) <= service.PRINT_DEFAULT_BYTES
+    window.save_pdf()
+
+    document = pypdfium2.PdfDocument(pdf)
+    assert len(document) == len(window.qr_codes) > 1
+    assert "My title" in document[0].get_textpage().get_text_range()
+
+
+def test_unprintable_title_is_refused(gui, monkeypatch, password):
+    errors, started = [], []
+    monkeypatch.setattr(extra_windows.messagebox, "showerror", lambda *a: errors.append(a))
+    tab = gui.generate_tab
+    monkeypatch.setattr(tab.controller, "generate_qr_async", lambda *a, **k: started.append(a))
+    enter_password(gui, password)
+    tab.selected_paths = ["/some/file.txt"]
+    tab.print_var.set(True)
+    tab.print_title_var.set("Ключи")
+
+    tab.click_button_generate()
+
+    assert "cannot be printed" in errors[0][1]
+    assert started == []
 
 
 @pytest.mark.parametrize("confirmed", [True, False])

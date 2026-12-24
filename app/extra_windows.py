@@ -12,7 +12,7 @@ from tkinter import Toplevel, filedialog, messagebox, ttk
 
 from PIL import Image
 
-from app import qr_multi_part, service
+from app import print_pdf, qr_multi_part, service
 from app.controller import QrExchangeController
 
 logger = logging.getLogger(__name__)
@@ -86,15 +86,61 @@ class GenerateTab(ttk.Frame):
         self.dnd_hint_label = ttk.Label(self, text=hint_text, foreground="gray")
         self.dnd_hint_label.grid(row=3, column=1, padx=5, sticky="w")
 
+        self._setup_print_options()
+
         self.button_generate = ttk.Button(
             self, text="Generate QR",
             command=self.click_button_generate
         )
-        self.button_generate.grid(row=4, column=2, padx=5, pady=15, sticky="e")
+        self.button_generate.grid(row=5, column=2, padx=5, pady=15, sticky="e")
 
         self.columnconfigure(1, weight=1, minsize=140)
 
         self._setup_dnd()
+
+    def _setup_print_options(self):
+        # Chosen before generating, since the QR codes themselves are different.
+        self.print_var = tkinter.BooleanVar(self, False)
+        self.print_title_var = tkinter.StringVar(self, "")
+        self.print_date_var = tkinter.BooleanVar(self, False)
+        self.print_parts_var = tkinter.BooleanVar(self, False)
+
+        self.check_print = ttk.Checkbutton(
+            self, text="Paper backup: PDF for printing, one QR code per page",
+            variable=self.print_var, command=self._update_print_options
+        )
+        self.check_print.grid(row=4, column=0, columnspan=3, padx=5, pady=(10, 0), sticky="w")
+
+        # Takes up its space even when hidden, so that the window doesn't have to grow.
+        frame = ttk.Frame(self)
+        frame.grid(row=5, column=0, columnspan=2, padx=(25, 5), sticky="nw")
+        self.print_options = [
+            ttk.Label(frame, text="Title:"),
+            ttk.Entry(frame, width=20, textvariable=self.print_title_var),
+            ttk.Checkbutton(frame, text="Date", variable=self.print_date_var),
+            ttk.Checkbutton(frame, text="Part numbers", variable=self.print_parts_var),
+        ]
+        for column, widget in enumerate(self.print_options):
+            widget.grid(row=0, column=column, padx=3, pady=5)
+        ttk.Label(
+            frame, text=f"Optional. {print_pdf.VISIBLE_DETAILS_NOTE}", foreground="gray"
+        ).grid(row=1, column=0, columnspan=len(self.print_options), padx=3, sticky="w")
+        self._update_print_options()
+
+    def _update_print_options(self):
+        state = "normal" if self.print_var.get() else "disabled"
+        for widget in self.print_options:
+            widget.config(state=state)
+
+    def _get_print_details(self) -> print_pdf.PrintDetails | None:
+        """Returns None if the QR codes are not meant for printing."""
+        if not self.print_var.get():
+            return None
+        return print_pdf.PrintDetails(
+            self.print_title_var.get().strip(),
+            self.print_date_var.get(),
+            self.print_parts_var.get(),
+        )
 
     def _setup_dnd(self):
         if not DND_SUPPORTED:
@@ -125,6 +171,11 @@ class GenerateTab(ttk.Frame):
             return
 
         password = self.password_var.get()
+        try:
+            print_details = self._get_print_details()
+        except ValueError as e:
+            messagebox.showerror("Error", str(e))
+            return
 
         self._disable_ui()
 
@@ -145,22 +196,23 @@ class GenerateTab(ttk.Frame):
             on_success=lambda images, texts: result_queue.put(("success", (images, texts))),
             on_error=lambda error: result_queue.put(("error", error)),
             confirm_many_parts=confirm_many_parts,
+            for_print=print_details is not None,
         )
-        self.after(100, self._poll_generate_result, result_queue)
+        self.after(100, self._poll_generate_result, result_queue, print_details)
 
-    def _poll_generate_result(self, result_queue):
+    def _poll_generate_result(self, result_queue, print_details):
         """Runs safely on the main thread."""
         try:
             message_type, data = result_queue.get_nowait()
         except queue.Empty:
-            self.after(100, self._poll_generate_result, result_queue)
+            self.after(100, self._poll_generate_result, result_queue, print_details)
             return
 
         if message_type == "confirm":
             total_parts, answer_queue = data
             description = qr_multi_part.MultiPartQrProcessor.describe_many_parts(total_parts)
             answer_queue.put(messagebox.askyesno("Many QR codes", f"{description}\n\nContinue?"))
-            self.after(100, self._poll_generate_result, result_queue)
+            self.after(100, self._poll_generate_result, result_queue, print_details)
             return
 
         self._enable_ui()
@@ -169,7 +221,7 @@ class GenerateTab(ttk.Frame):
             qr_images, qr_texts = data
             logger.info(f"Generate success. {len(qr_images)} QR code(s)")
             try:
-                QrWindow(self.winfo_toplevel(), qr_images, qr_texts)
+                QrWindow(self.winfo_toplevel(), qr_images, qr_texts, print_details)
             except Exception as e:
                 logger.error(f"Error creating QrWindow: {e}")
                 logger.exception("Full traceback:")
@@ -212,12 +264,14 @@ class GenerateTab(ttk.Frame):
 
 
 class QrWindow(Toplevel):
-    def __init__(self, master, qr_codes: list[Image.Image], qr_texts: list[str]):
+    def __init__(self, master, qr_codes: list[Image.Image], qr_texts: list[str],
+                 print_details: print_pdf.PrintDetails | None = None):
         super().__init__(master)
         logger.info("open qr code display window")
 
         self.qr_codes = qr_codes
         self.qr_texts = qr_texts
+        self.print_details = print_details
 
         suffix = "s" if len(qr_codes) > 1 else ""
         self.title(f"Generated QR Code{suffix} ({len(qr_codes)} part{suffix})")
@@ -271,6 +325,9 @@ class QrWindow(Toplevel):
         button_frame = tkinter.Frame(self)
         button_frame.grid(row=4, column=0, columnspan=2, padx=5, pady=10)
 
+        if self.print_details is not None:
+            tkinter.Button(button_frame, text="Save PDF for printing",
+                           command=self.save_pdf).pack(side=tkinter.LEFT, padx=5)
         tkinter.Button(button_frame, text="Save All",
                        command=self.save_all_files).pack(side=tkinter.LEFT, padx=5)
         tkinter.Button(button_frame, text="Save Current",
@@ -340,6 +397,26 @@ class QrWindow(Toplevel):
         if file_out:
             self.qr_codes[self.current_index].save(file_out)
             messagebox.showinfo("Success", f"QR code saved: {file_out}")
+
+    def save_pdf(self):
+        """Saves all QR codes as a PDF for printing."""
+        file_out = filedialog.asksaveasfilename(
+            filetypes=[("PDF files", "*.pdf")],
+            defaultextension=".pdf",
+            initialfile="paper_backup.pdf"
+        )
+        if not file_out:
+            return
+        try:
+            Path(file_out).write_bytes(print_pdf.create_pdf(self.qr_codes, self.print_details))
+        except OSError as e:
+            messagebox.showerror("Error", f"Could not save the PDF: {e}")
+            return
+        messagebox.showinfo(
+            "Success",
+            f"PDF with {len(self.qr_codes)} page(s) saved: {file_out}\n\n"
+            "Test the printout by reading it back in before relying on it."
+        )
 
     def save_all_files(self):
         """Saves all QR codes to a directory."""

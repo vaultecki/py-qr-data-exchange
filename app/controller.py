@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PIL import Image
+from qrcode import constants
 
 from app import service
 from app.qr_multi_part import DecryptionError
@@ -26,18 +27,25 @@ class QrExchangeController:
     def generate_qr_async(self, paths: list[str], password: str,
                           on_success: Callable[[list[Image.Image], list[str]], None],
                           on_error: Callable[[Exception], None],
-                          confirm_many_parts: Callable[[int], bool] | None = None):
+                          confirm_many_parts: Callable[[int], bool] | None = None,
+                          for_print: bool = False):
         """
         Starts a worker thread that packs the given files/directories and generates QR code(s).
 
         on_success receives (images, texts) -- always lists.
         confirm_many_parts is called on the worker thread, which waits for its result.
+        With for_print, the QR codes are coarser and tolerate more damage.
         """
+
+        max_bytes = service.PRINT_DEFAULT_BYTES if for_print else self.max_qr_bytes
+        error_correction = (
+            service.PRINT_ERROR_CORRECTION if for_print else constants.ERROR_CORRECT_L
+        )
 
         def worker():
             try:
                 images, texts = service.generate_qr_from_paths(
-                    paths, password, self.max_qr_bytes, confirm_many_parts
+                    paths, password, max_bytes, confirm_many_parts, error_correction
                 )
                 logger.info(f"QR generation complete. {len(images)} QR code(s)")
                 on_success(images, texts)

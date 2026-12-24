@@ -7,10 +7,27 @@ from pathlib import Path
 
 import qrcode
 from PIL import Image
+from qrcode import constants
 
 from app import qr_multi_part
 
 logger = logging.getLogger(__name__)
+
+# Paper gets dirty and creased, so printed codes tolerate about 25 % damage instead of 7 %.
+PRINT_ERROR_CORRECTION = constants.ERROR_CORRECT_Q
+# Far below the maximum, as a full code would be as dense as one without the extra correction.
+PRINT_DEFAULT_BYTES = 1000
+# What fits into the largest possible QR code (version 40, byte mode)
+QR_CAPACITY = {
+    constants.ERROR_CORRECT_L: 2953,
+    constants.ERROR_CORRECT_M: 2331,
+    constants.ERROR_CORRECT_Q: 1663,
+    constants.ERROR_CORRECT_H: 1273,
+}
+
+# OpenCV misses some codes depending on how many pixels a module has, even in clean scans.
+READ_SCALES = (1, 0.5, 1.5)
+MAX_PIXELS_TO_ENLARGE = 25_000_000
 
 
 # Custom error classes for better feedback
@@ -23,6 +40,7 @@ def generate_qr_from_paths(
     password: str,
     max_bytes: int,
     confirm_many_parts: Callable[[int], bool] | None = None,
+    error_correction: int = constants.ERROR_CORRECT_L,
 ) -> tuple[list[Image.Image], list[str]]:
     """
     Packs one or more files/directories, encrypts them and returns QR code image(s).
@@ -32,17 +50,26 @@ def generate_qr_from_paths(
         password: Password for encryption.
         max_bytes: Maximum size (base64 chars) per QR code.
         confirm_many_parts: See MultiPartQrProcessor.serialize_paths.
+        error_correction: One of qrcode's ERROR_CORRECT_* levels.
 
     Returns:
         (images, texts) -- always lists, length 1 if everything fits in one QR code.
     """
+    # Larger values have always been reduced to the maximum for the default level.
+    capacity = QR_CAPACITY[error_correction]
+    if max_bytes > capacity and error_correction != constants.ERROR_CORRECT_L:
+        raise ValueError(
+            f"{max_bytes} bytes don't fit into a QR code with this error correction, "
+            f"the maximum is {capacity}"
+        )
+
     qr_strings = qr_multi_part.MultiPartQrProcessor.serialize_paths(
         list(paths), password, max_bytes, confirm_many_parts
     )
 
     images = []
     for i, qr_string in enumerate(qr_strings, 1):
-        image = qrcode.make(qr_string, error_correction=1)
+        image = qrcode.make(qr_string, error_correction=error_correction)
         images.append(image)
         logger.debug(f"QR code {i}/{len(qr_strings)} created")
 
@@ -96,12 +123,22 @@ def read_qr_from_image(filepath: str) -> str:
         if pixels is None:
             raise QRCodeNotFoundError("Image could not be read.")
 
-        # The Aruco-based detector finds dense QR codes that the classic one mostly misses.
-        for detector in (cv2.QRCodeDetectorAruco(), cv2.QRCodeDetector()):
-            text = detector.detectAndDecode(pixels)[0]
-            if text:
-                logger.info(f"QR code successfully read with OpenCV ({type(detector).__name__})")
-                return text
+        for scale in READ_SCALES:
+            if scale > 1 and pixels.shape[0] * pixels.shape[1] > MAX_PIXELS_TO_ENLARGE:
+                continue
+            scaled = pixels
+            if scale != 1 and min(pixels.shape[:2]) * scale >= 1:
+                method = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
+                scaled = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=method)
+
+            # The Aruco-based detector finds dense QR codes that the classic one mostly misses.
+            for detector in (cv2.QRCodeDetectorAruco(), cv2.QRCodeDetector()):
+                text = detector.detectAndDecode(scaled)[0]
+                if text:
+                    logger.info(
+                        f"QR code successfully read with OpenCV ({type(detector).__name__})"
+                    )
+                    return text
 
         raise QRCodeNotFoundError("No QR code found in image.")
 
