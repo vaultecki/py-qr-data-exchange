@@ -10,7 +10,7 @@ import os
 import re
 import tarfile
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import msgpack
@@ -32,6 +32,9 @@ QR_TEXT_START = re.compile("(?=gqFzxB)")
 MAX_QR_TEXT_LENGTH = 2953
 # Every part costs a full Argon2i run, so this is already close to an hour of key derivation.
 MAX_TOTAL_PARTS = 10_000
+# From this many parts on, the user is warned before the key derivation starts.
+MANY_PARTS = 50
+SECONDS_PER_PART = 0.3  # rough estimate for a typical PC
 # LZMA can expand a single QR code to more than 10 MB, so a handful could fill up the memory.
 MAX_ARCHIVE_SIZE = 256 * 1024 * 1024
 # Decoding our own preset needs about 65 MB; the stream itself could demand up to 4 GB.
@@ -46,6 +49,11 @@ DECOMPRESSION_ERROR = (
 
 class DecryptionError(Exception):
     """Raised when a part cannot be decrypted (wrong password or corrupted data)."""
+    pass
+
+
+class GenerationCancelled(Exception):
+    """Raised when the user decided against generating a large number of QR codes."""
     pass
 
 
@@ -128,7 +136,13 @@ class MultiPartQrProcessor:
         return max_chunk
 
     @classmethod
-    def serialize_paths(cls, paths: Sequence[str], password: str, max_qr_bytes: int) -> list[str]:
+    def serialize_paths(
+        cls,
+        paths: Sequence[str],
+        password: str,
+        max_qr_bytes: int,
+        confirm_many_parts: Callable[[int], bool] | None = None,
+    ) -> list[str]:
         """
         Packs the given files/directories into one or more QR code strings.
 
@@ -136,6 +150,8 @@ class MultiPartQrProcessor:
             paths: Files and/or directories to bundle.
             password: Password for encryption.
             max_qr_bytes: Maximum size (base64 chars) per QR code, at most MAX_QR_TEXT_LENGTH.
+            confirm_many_parts: Called with the number of parts if there are at least
+                MANY_PARTS, before the slow key derivation. Returning False cancels.
 
         Returns:
             List of QR code strings (length 1 if everything fits in one QR code).
@@ -161,6 +177,13 @@ class MultiPartQrProcessor:
                 f"Content is too large: it would need {total_parts} QR codes, "
                 f"maximum is {MAX_TOTAL_PARTS}"
             )
+
+        if (
+            total_parts >= MANY_PARTS
+            and confirm_many_parts is not None
+            and not confirm_many_parts(total_parts)
+        ):
+            raise GenerationCancelled("Cancelled")
 
         size_limit = min(max_qr_bytes, MAX_QR_TEXT_LENGTH)
         qr_strings = []
@@ -189,6 +212,15 @@ class MultiPartQrProcessor:
 
         logger.info(f"Created {total_parts} QR code(s)")
         return qr_strings
+
+    @staticmethod
+    def describe_many_parts(total_parts: int) -> str:
+        minutes = total_parts * SECONDS_PER_PART / 60
+        duration = "less than a minute" if minutes < 1 else f"about {minutes:.0f} minute(s)"
+        return (
+            f"This needs {total_parts} QR codes. Generating them takes {duration}, "
+            f"and all of them are needed to restore the files."
+        )
 
     @staticmethod
     def split_texts(text: str) -> list[str]:

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import qrcode
@@ -19,7 +19,10 @@ class QRCodeNotFoundError(Exception):
 
 
 def generate_qr_from_paths(
-    paths: Sequence[str], password: str, max_bytes: int
+    paths: Sequence[str],
+    password: str,
+    max_bytes: int,
+    confirm_many_parts: Callable[[int], bool] | None = None,
 ) -> tuple[list[Image.Image], list[str]]:
     """
     Packs one or more files/directories, encrypts them and returns QR code image(s).
@@ -28,12 +31,13 @@ def generate_qr_from_paths(
         paths: Files and/or directories to bundle and encrypt.
         password: Password for encryption.
         max_bytes: Maximum size (base64 chars) per QR code.
+        confirm_many_parts: See MultiPartQrProcessor.serialize_paths.
 
     Returns:
         (images, texts) -- always lists, length 1 if everything fits in one QR code.
     """
     qr_strings = qr_multi_part.MultiPartQrProcessor.serialize_paths(
-        list(paths), password, max_bytes
+        list(paths), password, max_bytes, confirm_many_parts
     )
 
     images = []

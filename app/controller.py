@@ -25,17 +25,19 @@ class QrExchangeController:
 
     def generate_qr_async(self, paths: list[str], password: str,
                           on_success: Callable[[list[Image.Image], list[str]], None],
-                          on_error: Callable[[Exception], None]):
+                          on_error: Callable[[Exception], None],
+                          confirm_many_parts: Callable[[int], bool] | None = None):
         """
         Starts a worker thread that packs the given files/directories and generates QR code(s).
 
         on_success receives (images, texts) -- always lists.
+        confirm_many_parts is called on the worker thread, which waits for its result.
         """
 
         def worker():
             try:
                 images, texts = service.generate_qr_from_paths(
-                    paths, password, self.max_qr_bytes
+                    paths, password, self.max_qr_bytes, confirm_many_parts
                 )
                 logger.info(f"QR generation complete. {len(images)} QR code(s)")
                 on_success(images, texts)

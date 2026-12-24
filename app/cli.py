@@ -21,6 +21,12 @@ def setup_logging(verbose: bool):
     )
 
 
+def warn_many_parts(total_parts: int) -> bool:
+    """Only warns instead of asking, so that scripts don't get stuck."""
+    logger.warning(qr_multi_part.MultiPartQrProcessor.describe_many_parts(total_parts))
+    return True
+
+
 def generate_qr(args):
     """Generates QR code(s) from one or more files/directories."""
     input_paths = [Path(p) for p in args.input]
@@ -42,7 +48,8 @@ def generate_qr(args):
         images, texts = service.generate_qr_from_paths(
             [str(p) for p in input_paths],
             password,
-            max_bytes
+            max_bytes,
+            warn_many_parts,
         )
 
         if args.output:

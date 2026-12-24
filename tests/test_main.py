@@ -128,3 +128,27 @@ def test_click_button_generate_shows_error_on_failure(gui, monkeypatch, tmp_path
     assert pump_until(gui.root, lambda: bool(shown))
     state = str(gui.generate_tab.button_generate.cget("state"))
     assert state == "normal"  # re-enabled after error too
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_generating_many_parts_asks_first(gui, monkeypatch, tmp_path, password, confirmed):
+    f = tmp_path / "file.txt"
+    f.write_text("x")
+    gui.generate_tab.password_var.set(password)
+    gui.generate_tab.selected_paths = [str(f)]
+
+    questions, opened, errors = [], [], []
+    monkeypatch.setattr(extra_windows.qr_multi_part, "MANY_PARTS", 1)
+    monkeypatch.setattr(
+        extra_windows.messagebox, "askyesno", lambda *a: questions.append(a) or confirmed
+    )
+    monkeypatch.setattr(extra_windows.messagebox, "showerror", lambda *a: errors.append(a))
+    monkeypatch.setattr(extra_windows, "QrWindow", lambda *a: opened.append(a))
+
+    gui.generate_tab.click_button_generate()
+
+    button = gui.generate_tab.button_generate
+    assert pump_until(gui.root, lambda: str(button.cget("state")) == "normal")
+    assert len(questions) == 1
+    assert len(opened) == (1 if confirmed else 0)
+    assert errors == []

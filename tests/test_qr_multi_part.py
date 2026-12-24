@@ -11,8 +11,14 @@ from pathlib import Path
 import msgpack
 import pytest
 
+from app import qr_multi_part
 from app.crypt_utils import CryptoUtils
-from app.qr_multi_part import ArchiveError, DecryptionError, MultiPartQrProcessor
+from app.qr_multi_part import (
+    ArchiveError,
+    DecryptionError,
+    GenerationCancelled,
+    MultiPartQrProcessor,
+)
 
 
 def test_single_small_file_fits_in_one_part(tmp_path, password):
@@ -204,3 +210,25 @@ def test_too_small_max_size_is_refused():
     for max_qr_bytes in (-1, 0, 100):
         with pytest.raises(ValueError, match="too small"):
             MultiPartQrProcessor._max_chunk_size(max_qr_bytes)
+
+
+def test_many_parts_need_confirmation(tmp_path, password, monkeypatch):
+    monkeypatch.setattr(qr_multi_part, "MANY_PARTS", 3)
+    f = tmp_path / "large.bin"
+    f.write_bytes(os.urandom(1_500))
+    asked = []
+
+    def answer(result):
+        return lambda total_parts: asked.append(total_parts) or result
+
+    def generate(max_qr_bytes, callback):
+        return MultiPartQrProcessor.serialize_paths([str(f)], password, max_qr_bytes, callback)
+
+    texts = generate(800, answer(True))
+    assert asked == [len(texts)]
+    with pytest.raises(GenerationCancelled):
+        generate(800, answer(False))
+
+    asked.clear()
+    assert len(generate(2953, answer(False))) < 3
+    assert asked == []

@@ -139,3 +139,14 @@ def test_generate_then_read_image_roundtrip(tmp_path, monkeypatch, password):
 
     assert rc == 0
     assert (restored / "input.txt").read_text() == "read command roundtrip"
+
+
+def test_generate_warns_about_many_parts_without_asking(
+    tmp_path, monkeypatch, password, caplog
+):
+    monkeypatch.setattr(cli.qr_multi_part, "MANY_PARTS", 1)
+    f = tmp_path / "input.txt"
+    f.write_text("x")
+    out = tmp_path / "out.png"
+    assert run_cli(monkeypatch, ["generate", "-i", str(f), "-o", str(out), "-p", password]) == 0
+    assert "This needs 1 QR codes" in caplog.text

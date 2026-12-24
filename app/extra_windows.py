@@ -118,11 +118,18 @@ class GenerateTab(ttk.Frame):
         # so only a thread-safe queue.Queue.put() happens in the callbacks, and
         # the actual UI update happens via polling from the main thread below.
         result_queue = queue.Queue()
+
+        def confirm_many_parts(total_parts: int) -> bool:
+            answer_queue: queue.Queue = queue.Queue()
+            result_queue.put(("confirm", (total_parts, answer_queue)))
+            return answer_queue.get()
+
         self.controller.generate_qr_async(
             self.selected_paths,
             password,
             on_success=lambda images, texts: result_queue.put(("success", (images, texts))),
             on_error=lambda error: result_queue.put(("error", error)),
+            confirm_many_parts=confirm_many_parts,
         )
         self.after(100, self._poll_generate_result, result_queue)
 
@@ -131,6 +138,13 @@ class GenerateTab(ttk.Frame):
         try:
             message_type, data = result_queue.get_nowait()
         except queue.Empty:
+            self.after(100, self._poll_generate_result, result_queue)
+            return
+
+        if message_type == "confirm":
+            total_parts, answer_queue = data
+            description = qr_multi_part.MultiPartQrProcessor.describe_many_parts(total_parts)
+            answer_queue.put(messagebox.askyesno("Many QR codes", f"{description}\n\nContinue?"))
             self.after(100, self._poll_generate_result, result_queue)
             return
 
@@ -145,6 +159,8 @@ class GenerateTab(ttk.Frame):
                 logger.error(f"Error creating QrWindow: {e}")
                 logger.exception("Full traceback:")
                 messagebox.showerror("Error", f"Could not display QR window: {e}")
+        elif isinstance(data, qr_multi_part.GenerationCancelled):
+            logger.info("Generation cancelled")
         else:
             logger.error(f"Generate error: {data}")
             messagebox.showerror("Error", str(data))
