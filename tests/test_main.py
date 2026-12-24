@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import tkinter
+from tkinter import font
 
 import pytest
 from helpers import pump_until
@@ -41,6 +42,24 @@ def test_gui_has_generate_and_read_tabs(gui):
     assert isinstance(gui.read_tab, extra_windows.ReadTab)
     assert gui.generate_tab.winfo_toplevel() is gui.root
     assert gui.read_tab.winfo_toplevel() is gui.root
+
+
+@pytest.mark.parametrize("font_scale", [1, 2])
+def test_window_is_large_enough_for_its_content(gui, font_scale):
+    # On displays with 200 % scaling the fixed window size used to cut off buttons.
+    for name in ("TkDefaultFont", "TkTextFont"):
+        named_font = font.nametofont(name, root=gui.root)
+        named_font.configure(size=named_font.actual("size") * font_scale)
+    gui._fit_window()
+    gui.root.deiconify()
+    gui.root.update()
+
+    needed = (gui.root.winfo_reqwidth(), gui.root.winfo_reqheight())
+    screen = (gui.root.winfo_screenwidth(), gui.root.winfo_screenheight())
+    size = tuple(int(n) for n in gui.root.geometry().split("+")[0].split("x"))
+    for i in (0, 1):
+        assert size[i] >= min(needed[i], screen[i])
+        assert gui.root.minsize()[i] >= min(needed[i], screen[i])
 
 
 def test_validate_inputs_requires_password(gui):
