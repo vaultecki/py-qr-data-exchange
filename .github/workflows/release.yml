@@ -63,7 +63,7 @@ jobs:
     needs: check-version
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
       options: --privileged
     steps:
       - uses: actions/checkout@v5
@@ -80,7 +80,7 @@ jobs:
             "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/$GENERATOR_COMMIT/pip/flatpak-pip-generator.py"
           echo "$GENERATOR_SHA256  /tmp/flatpak-pip-generator.py" | sha256sum -c -
           python3 /tmp/flatpak-pip-generator.py \
-            --runtime org.freedesktop.Sdk//24.08 \
+            --runtime org.freedesktop.Sdk//25.08 \
             -r packaging/flatpak/requirements-minimal.txt \
             --prefer-wheels Pillow,opencv-python-headless,PyNaCl,msgpack,numpy,cffi \
             --wheel-arches x86_64 \

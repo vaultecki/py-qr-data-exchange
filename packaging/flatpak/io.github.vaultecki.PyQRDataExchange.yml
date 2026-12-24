@@ -1,6 +1,6 @@
 app-id: io.github.vaultecki.PyQRDataExchange
 runtime: org.freedesktop.Platform
-runtime-version: "24.08"
+runtime-version: "25.08"
 sdk: org.freedesktop.Sdk
 command: pyqrdataexchange-gui
 
@@ -13,7 +13,45 @@ finish-args:
   - --filesystem=home
 
 modules:
-  # Python, tkinter and Tcl/Tk come with the freedesktop runtime.
+  # Tcl/Tk are not part of the freedesktop runtime, so they (and tkinter
+  # itself) have to be built from source. See:
+  # https://discourse.flathub.org/t/how-can-i-package-a-python-tkinter-application/3795
+  - name: tcl9.0
+    sources:
+      - type: archive
+        url: https://prdownloads.sourceforge.net/tcl/tcl9.0.2-src.tar.gz
+        sha256: e074c6a8d9ba2cddf914ba97b6677a552d7a52a3ca102924389a05ccb249b520
+    config-opts:
+      - --disable-zipfs
+    subdir: unix
+    post-install:
+      - chmod +w ${FLATPAK_DEST}/lib/libtcl9.0.so
+      # Tcl 9 (TIP 538) no longer installs libtommath's public header, but
+      # tclTomMath.h (used by _tkinter.c) needs it. Install it manually from
+      # the bundled copy.
+      - install -Dm644 ../libtommath/tommath.h ${FLATPAK_DEST}/include/tommath.h
+
+  - name: tk9.0
+    sources:
+      - type: archive
+        url: https://prdownloads.sourceforge.net/tcl/tk9.0.2-src.tar.gz
+        sha256: 76fb852b2f167592fe8b41aa6549ce4e486dbf3b259a269646600e3894517c76
+    config-opts:
+      - --disable-zipfs
+    subdir: unix
+    post-install:
+      - chmod +w ${FLATPAK_DEST}/lib/libtcl9tk9.0.so
+
+  - name: tkinter
+    buildsystem: simple
+    build-commands:
+      - pip3 install --prefix=${FLATPAK_DEST} --no-build-isolation .
+    sources:
+      # This commit targets Tcl/Tk 9.0 and Python 3.13, which is the version in
+      # org.freedesktop.Sdk//25.08. A runtime with another Python needs another commit.
+      - type: git
+        url: https://github.com/iwalton3/tkinter-standalone
+        commit: 8e78e38ef0cceb44a3a0062e1c314a4ff3f981db
 
   # Generated at build time from packaging/flatpak/requirements-minimal.txt
   # via flatpak-pip-generator, see .github/workflows/release.yml.
