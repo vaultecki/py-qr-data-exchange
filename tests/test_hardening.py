@@ -66,9 +66,9 @@ def test_generate_refuses_more_parts_than_can_be_read(
         make_qr_texts(tmp_path, password, size=5000, max_qr_bytes=800)
 
 
-def test_generate_refuses_parts_larger_than_a_qr_code(tmp_path, password):
-    with pytest.raises(ValueError, match="too large"):
-        make_qr_texts(tmp_path, password, size=9000, max_qr_bytes=8000)
+def test_generate_never_exceeds_the_size_of_a_qr_code(tmp_path, password):
+    texts = make_qr_texts(tmp_path, password, size=9000, max_qr_bytes=8000)
+    assert max(map(len, texts)) <= qr_multi_part.MAX_QR_TEXT_LENGTH
 
 
 # --- msgpack validation ---

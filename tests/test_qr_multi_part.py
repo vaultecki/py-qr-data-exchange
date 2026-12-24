@@ -1,14 +1,17 @@
 # Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
 import io
 import os
 import random
 import tarfile
 from pathlib import Path
 
+import msgpack
 import pytest
 
+from app.crypt_utils import CryptoUtils
 from app.qr_multi_part import ArchiveError, DecryptionError, MultiPartQrProcessor
 
 
@@ -184,3 +187,20 @@ def test_current_directory_is_packed_without_its_own_name(tmp_path, monkeypatch,
     tar_bytes = MultiPartQrProcessor.deserialize_to_bytes(texts, password)
     out = tmp_path / "out"
     assert MultiPartQrProcessor.extract_tar(tar_bytes, out) == [out / "a.txt"]
+
+
+@pytest.mark.parametrize("max_qr_bytes", [*range(150, 170), *range(440, 475), *range(2940, 2954)])
+def test_parts_use_the_available_space_without_exceeding_it(max_qr_bytes, password):
+    # The ranges cover the sizes at which msgpack switches to longer headers.
+    chunk = os.urandom(MultiPartQrProcessor._max_chunk_size(max_qr_bytes))
+    inner = msgpack.packb({"v": 1, "p": 10_000, "t": 10_000, "d": chunk})
+    key = CryptoUtils.derive_key(password, bytes(16))
+    outer = msgpack.packb({"s": bytes(16), "e": CryptoUtils.encrypt(inner, key)})
+    length = len(base64.b64encode(outer))
+    assert max_qr_bytes - 8 < length <= max_qr_bytes
+
+
+def test_too_small_max_size_is_refused():
+    for max_qr_bytes in (-1, 0, 100):
+        with pytest.raises(ValueError, match="too small"):
+            MultiPartQrProcessor._max_chunk_size(max_qr_bytes)

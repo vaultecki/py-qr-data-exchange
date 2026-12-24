@@ -186,8 +186,8 @@ python -m app.cli decrypt --text-file qr_texts.txt -o restored/
 
 ## Size limits
 
-- Default limit per QR code: 2953 bytes, can be lowered with `--max-size`. After encryption/msgpack/base64 overhead, just under 2000 bytes of that are compressed payload.
-- 10 KB of already compressed content need 6 QR codes at the default size, 1 MB more than 500.
+- Default limit per QR code: 2953 bytes, can be lowered with `--max-size`. After encryption/msgpack/base64 overhead, about 2100 bytes of that are compressed payload.
+- 10 KB of already compressed content need 5 QR codes at the default size, 1 MB more than 450.
 - Hard limits, enforced when generating and when reading: 2953 characters per QR code, 10,000 parts, 256 MiB uncompressed content, 100,000 files and folders.
 
 ## How it works

@@ -15,7 +15,6 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import msgpack
 import nacl.secret
-import nacl.utils
 
 from app import crypt_utils
 
@@ -108,29 +107,22 @@ class MultiPartQrProcessor:
 
     @staticmethod
     def _max_chunk_size(max_qr_bytes: int) -> int:
-        """
-        Computes how many raw (compressed) bytes fit into a single QR code's
-        'd' field, accounting for msgpack + NaCl + base64 overhead.
+        """Computes how many compressed bytes fit into the 'd' field of a single QR code."""
+        # base64 encodes 3 bytes as 4 characters and pads incomplete groups.
+        capacity = min(max_qr_bytes, MAX_QR_TEXT_LENGTH) // 4 * 3
 
-        Uses a throwaway key only to measure ciphertext size (SecretBox
-        overhead only depends on key length, not its value) -- no Argon2i
-        needed just for this estimate.
-        """
-        dummy_key = nacl.utils.random(nacl.secret.SecretBox.KEY_SIZE)
-        dummy_salt = crypt_utils.CryptoUtils.generate_salt()
-        # Worst-case placeholder p/t so msgpack's int encoding overhead isn't underestimated.
-        placeholder_inner = msgpack.packb({"v": 1, "p": 999_999_999, "t": 999_999_999, "d": b""})
-        dummy_encrypted = crypt_utils.CryptoUtils.encrypt(data=placeholder_inner, key=dummy_key)
-        dummy_outer = msgpack.packb({"s": dummy_salt, "e": dummy_encrypted})
-        overhead_b64_len = len(base64.b64encode(dummy_outer))
+        # Everything around the chunk has a fixed size, apart from a few header bytes that
+        # depend on the values. Measuring with the largest possible ones is always enough.
+        chunk = bytes(max(capacity, 0))
+        inner = msgpack.packb(
+            {"v": FORMAT_VERSION, "p": MAX_TOTAL_PARTS, "t": MAX_TOTAL_PARTS, "d": chunk}
+        )
+        encrypted = bytes(
+            nacl.secret.SecretBox.NONCE_SIZE + len(inner) + nacl.secret.SecretBox.MACBYTES
+        )
+        outer = msgpack.packb({"s": crypt_utils.CryptoUtils.generate_salt(), "e": encrypted})
 
-        budget = max_qr_bytes - overhead_b64_len
-        if budget <= 0:
-            raise ValueError(f"max_qr_bytes={max_qr_bytes} is too small to fit even an empty part")
-
-        # base64 expands raw bytes ~4/3; leave a safety margin rather than
-        # solving the exact byte boundary.
-        max_chunk = math.floor(budget * 0.70)
+        max_chunk = capacity - (len(outer) - len(chunk))
         if max_chunk <= 0:
             raise ValueError(f"max_qr_bytes={max_qr_bytes} is too small to fit any data")
         return max_chunk
@@ -143,7 +135,7 @@ class MultiPartQrProcessor:
         Args:
             paths: Files and/or directories to bundle.
             password: Password for encryption.
-            max_qr_bytes: Maximum size (base64 chars) per QR code.
+            max_qr_bytes: Maximum size (base64 chars) per QR code, at most MAX_QR_TEXT_LENGTH.
 
         Returns:
             List of QR code strings (length 1 if everything fits in one QR code).
