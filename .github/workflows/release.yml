@@ -93,6 +93,12 @@ jobs:
           manifest-path: packaging/flatpak/io.github.vaultecki.PyQRDataExchange.yml
           cache-key: flatpak-builder-${{ github.sha }}
 
+      # The release job only runs if this succeeds, so a broken Flatpak isn't published.
+      - name: Start the finished Flatpak
+        run: |
+          flatpak install -y --noninteractive ./PyQRDataExchange.flatpak
+          dbus-run-session -- xvfb-run -a packaging/flatpak/smoke_test.sh
+
   release:
     name: Publish GitHub Release
     needs: [build-windows, build-flatpak]
