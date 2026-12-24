@@ -4,7 +4,10 @@
 """Hostile or malformed input must be refused early, with a clear error and without side effects."""
 
 import base64
+import lzma
 import os
+import tracemalloc
+import zlib
 
 import msgpack
 import pytest
@@ -138,3 +141,69 @@ def test_duplicate_parts_are_refused(tmp_path, password):
     texts = make_qr_texts(tmp_path, password)
     with pytest.raises(ValueError, match="more than once"):
         MultiPartQrProcessor.deserialize_to_bytes(texts * 2, password)
+
+
+# --- LZMA limits ---
+
+def test_decompression_bomb_is_refused_without_filling_the_memory(password, monkeypatch):
+    limit = 1024 * 1024
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_SIZE", limit)
+    # A low preset, because preset 9 alone needs a 64 MB dictionary.
+    bomb = lzma.compress(bytes(10 * limit), preset=1)
+    assert len(bomb) < 2000  # fits into a single QR code
+    text = make_part(password, {**VALID_INNER, "d": bomb})
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(DecryptionError, match="larger than the maximum"):
+            MultiPartQrProcessor.deserialize_to_bytes([text], password)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 5 * limit
+
+
+def test_content_exactly_at_the_limit_is_accepted(monkeypatch):
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_SIZE", 1000)
+    decompress = MultiPartQrProcessor._decompress
+    assert decompress(lzma.compress(bytes(1000))) == bytes(1000)
+    with pytest.raises(DecryptionError):
+        decompress(lzma.compress(bytes(1001)))
+
+
+def test_stream_demanding_a_huge_dictionary_is_refused():
+    filters = [{"id": lzma.FILTER_LZMA2, "preset": 0, "dict_size": 1 << 20}]
+    data = bytearray(lzma.compress(b"x", filters=filters))
+    assert MultiPartQrProcessor._decompress(bytes(data)) == b"x"
+
+    # Patch the dictionary size in the block header (the byte after filter id and property size).
+    header = 12
+    position = data.index(b"\x21\x01", header) + 2
+    data[position] = 38  # 2 GiB
+    header_size = (data[header] + 1) * 4
+    crc = zlib.crc32(data[header:header + header_size - 4])
+    data[header + header_size - 4:header + header_size] = crc.to_bytes(4, "little")
+    with pytest.raises(DecryptionError) as error:
+        MultiPartQrProcessor._decompress(bytes(data))
+    assert "limit" in str(error.value.__cause__).lower()
+
+
+@pytest.mark.parametrize("data", [
+    b"",
+    b"not xz",
+    lzma.compress(b"x")[:-1],
+    lzma.compress(b"x") + b"trailing",
+    lzma.compress(b"x") * 2,
+    lzma.compress(b"x", format=lzma.FORMAT_ALONE),
+])
+def test_anything_but_one_complete_xz_stream_is_refused(data):
+    with pytest.raises(DecryptionError, match="Decompression failed"):
+        MultiPartQrProcessor._decompress(data)
+
+
+def test_generate_refuses_content_that_could_not_be_read_back(
+    tmp_path, monkeypatch, password, no_key_derivation
+):
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_SIZE", 20_000)
+    with pytest.raises(ValueError, match="too large"):
+        make_qr_texts(tmp_path, password, size=30_000)

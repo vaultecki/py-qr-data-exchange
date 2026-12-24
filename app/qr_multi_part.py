@@ -27,6 +27,14 @@ FORMAT_VERSION = 1
 MAX_QR_TEXT_LENGTH = 2953
 # Every part costs a full Argon2i run, so this is already close to an hour of key derivation.
 MAX_TOTAL_PARTS = 10_000
+# LZMA can expand a single QR code to more than 10 MB, so a handful could fill up the memory.
+MAX_ARCHIVE_SIZE = 256 * 1024 * 1024
+# Decoding our own preset needs about 65 MB; the stream itself could demand up to 4 GB.
+LZMA_MEMORY_LIMIT = 128 * 1024 * 1024
+
+DECOMPRESSION_ERROR = (
+    "Decompression failed. Parts may be corrupted or come from different encryption runs."
+)
 
 
 class DecryptionError(Exception):
@@ -102,6 +110,10 @@ class MultiPartQrProcessor:
             raise ValueError("No input paths provided")
 
         tar_bytes = cls._build_tar(paths)
+        if len(tar_bytes) > MAX_ARCHIVE_SIZE:
+            raise ValueError(
+                f"Content is too large: {len(tar_bytes)} bytes, maximum is {MAX_ARCHIVE_SIZE}"
+            )
         compressed = lzma.compress(tar_bytes, preset=LZMA_PRESET)
         logger.info(
             f"Packed {len(paths)} path(s): "
@@ -269,13 +281,27 @@ class MultiPartQrProcessor:
 
         logger.info(f"Assembled {total_parts} part(s)")
 
+        return cls._decompress(compressed)
+
+    @staticmethod
+    def _decompress(compressed: bytes) -> bytes:
+        """Decompresses exactly one complete xz stream, within the size and memory limits."""
         try:
-            return lzma.decompress(compressed)
+            decompressor = lzma.LZMADecompressor(
+                format=lzma.FORMAT_XZ, memlimit=LZMA_MEMORY_LIMIT
+            )
+            # One byte more than allowed, to tell "exactly at the limit" from "too large".
+            data = decompressor.decompress(compressed, max_length=MAX_ARCHIVE_SIZE + 1)
         except lzma.LZMAError as e:
+            raise DecryptionError(DECOMPRESSION_ERROR) from e
+
+        if len(data) > MAX_ARCHIVE_SIZE:
             raise DecryptionError(
-                "Decompression failed. Parts may be corrupted "
-                "or come from different encryption runs."
-            ) from e
+                f"Decompressed content is larger than the maximum of {MAX_ARCHIVE_SIZE} bytes"
+            )
+        if not decompressor.eof or decompressor.unused_data:
+            raise DecryptionError(DECOMPRESSION_ERROR)
+        return data
 
     @staticmethod
     def extract_tar(tar_bytes: bytes, output_dir: str | Path) -> list[Path]:
