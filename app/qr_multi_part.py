@@ -437,6 +437,8 @@ class MultiPartQrProcessor:
             raise ArchiveError(f"Unsafe path in archive: {name!r}")
         if member.size < 0:
             raise ArchiveError(f"Invalid size in archive: {name!r}")
+        if member.isdir() and member.size != 0:
+            raise ArchiveError(f"Folder in archive has unexpected data: {name!r}")
         if member.issym() or member.islnk():
             raise ArchiveError(f"Archive contains a link: {name!r}")
         is_regular = member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.issparse()

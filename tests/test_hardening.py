@@ -414,3 +414,8 @@ def test_invalid_base64_characters_are_refused(tmp_path, password, monkeypatch, 
         assert MultiPartQrProcessor.is_valid_qr_part(damaged) is False
         with pytest.raises(DecryptionError, match="Not a valid QR code text"):
             MultiPartQrProcessor.decrypt_part(damaged, password)
+
+
+def test_folders_with_data_are_refused(tmp_path):
+    tar_bytes = make_tar(GOOD_FILE, ("folder", tarfile.DIRTYPE, {"size": 512}))
+    assert_refused(tar_bytes, tmp_path / "out", "unexpected data")
