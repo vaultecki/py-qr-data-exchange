@@ -8,6 +8,7 @@ import lzma
 import math
 import os
 import tarfile
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
@@ -68,15 +69,25 @@ class MultiPartQrProcessor:
         buffer = io.BytesIO()
         # dereference stores hard links as regular files, since links are refused when reading.
         with tarfile.open(fileobj=buffer, mode="w", dereference=True) as tar:
-            for path in paths:
-                p = Path(path)
+            # Selecting the very same path twice is harmless, so it's just added once.
+            for p in {Path(path).absolute(): Path(path) for path in paths}.values():
                 cls._refuse_symlinks(p)
                 tar.add(str(p), arcname=p.name)
         tar_bytes = buffer.getvalue()
 
         # Refuse now what would be refused when reading, instead of after the QR codes are printed.
         with cls._open_tar(tar_bytes) as tar:
-            cls._checked_members(tar, tar_bytes)
+            members = cls._checked_members(tar, tar_bytes)
+
+        # Only checked here and not when reading, since past releases generated such archives.
+        names = Counter(member.name for member in members if member.isreg())
+        duplicates = [name for name, count in names.items() if count > 1]
+        if duplicates:
+            raise ValueError(
+                "Several selected files have the same name and would overwrite each other: "
+                + ", ".join(duplicates[:5])
+                + (f" and {len(duplicates) - 5} more" if len(duplicates) > 5 else "")
+            )
         return tar_bytes
 
     @staticmethod

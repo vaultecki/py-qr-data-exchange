@@ -269,6 +269,7 @@ Part number and total-part count live inside the ciphertext, so nothing about ho
 | `Decompressed content is larger than the maximum ...` | The content exceeds the size limit |
 | `Unsafe path in archive: ...` | An archive member tried to escape the output folder; nothing was extracted |
 | `Archive contains a link: ...` | Symbolic and hard links are refused; nothing was extracted |
+| `Several selected files have the same name ...` | Files are stored under their own name, so equal names would overwrite each other; rename one or put them in different folders and select those |
 | `Folder contains a symbolic link: ...` | Generating refuses symlinks inside a folder; remove the link or select its target directly |
 
 ### Performance

@@ -139,3 +139,48 @@ def test_extract_tar_rejects_path_traversal(tmp_path):
         MultiPartQrProcessor.extract_tar(buffer.getvalue(), str(out_dir))
 
     assert not (tmp_path / "evil.txt").exists()
+
+
+def make_file(path, content):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(content)
+    return str(path)
+
+
+def test_different_files_with_the_same_name_are_refused(tmp_path, password):
+    paths = [make_file(tmp_path / "x" / "a.txt", "1"), make_file(tmp_path / "y" / "a.txt", "2")]
+    with pytest.raises(ValueError, match="same name.*a.txt"):
+        MultiPartQrProcessor.serialize_paths(paths, password, max_qr_bytes=2953)
+
+
+def test_folders_with_the_same_name_are_only_refused_if_files_collide(tmp_path, password):
+    (tmp_path / "x").mkdir()
+    (tmp_path / "y").mkdir()
+    make_file(tmp_path / "x" / "docs" / "a.txt", "1")
+    make_file(tmp_path / "y" / "docs" / "b.txt", "2")
+    paths = [str(tmp_path / "x" / "docs"), str(tmp_path / "y" / "docs")]
+
+    texts = MultiPartQrProcessor.serialize_paths(paths, password, max_qr_bytes=2953)
+    tar_bytes = MultiPartQrProcessor.deserialize_to_bytes(texts, password)
+    extracted = MultiPartQrProcessor.extract_tar(tar_bytes, tmp_path / "out")
+    assert sorted(p.name for p in extracted) == ["a.txt", "b.txt"]
+
+    make_file(tmp_path / "y" / "docs" / "a.txt", "3")
+    with pytest.raises(ValueError, match="same name.*docs/a.txt"):
+        MultiPartQrProcessor.serialize_paths(paths, password, max_qr_bytes=2953)
+
+
+def test_selecting_the_same_path_twice_adds_it_once(tmp_path, password):
+    path = make_file(tmp_path / "x" / "a.txt", "1")
+    texts = MultiPartQrProcessor.serialize_paths([path, path], password, max_qr_bytes=2953)
+    tar_bytes = MultiPartQrProcessor.deserialize_to_bytes(texts, password)
+    assert len(MultiPartQrProcessor.extract_tar(tar_bytes, tmp_path / "out")) == 1
+
+
+def test_current_directory_is_packed_without_its_own_name(tmp_path, monkeypatch, password):
+    make_file(tmp_path / "x" / "a.txt", "1")
+    monkeypatch.chdir(tmp_path / "x")
+    texts = MultiPartQrProcessor.serialize_paths(["."], password, max_qr_bytes=2953)
+    tar_bytes = MultiPartQrProcessor.deserialize_to_bytes(texts, password)
+    out = tmp_path / "out"
+    assert MultiPartQrProcessor.extract_tar(tar_bytes, out) == [out / "a.txt"]
