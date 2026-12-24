@@ -83,14 +83,14 @@ python -m app.cli read -i qrcode.png -o restored/
 
 ## GUI usage
 
-The main window has two tabs, "QR erstellen" (generate) and "QR einlesen" (read) -- each keeps
+The main window has two tabs, "Generate QR" and "Read QR" -- each keeps
 its own password field.
 Generating still opens a separate window for the resulting QR code(s), so it can be browsed and
 saved without losing your place in the main window.
 
 ### Encrypting files/folders to QR codes
 
-1. Start the app: `python run_app.py`, "QR erstellen" tab.
+1. Start the app: `python run_app.py`, "Generate QR" tab.
 2. Enter a password (required; no length limit).
 3. Select input:
    - "Browse Files": one or more files (multi-select supported)
@@ -105,7 +105,7 @@ saved without losing your place in the main window.
 
 ### Decrypting QR codes
 
-1. Switch to the "QR einlesen" tab and enter the password used for encryption.
+1. Switch to the "Read QR" tab and enter the password used for encryption.
 2. Add parts in any order:
    - "Add QR Code File(s)": select QR code images (`.png`/`.jpg`) and/or `.txt` files from "Save All"; multi-select supported.
    - Or drag & drop QR code image/text files onto the "Loaded Parts" area (requires `tkinterdnd2`).
@@ -349,9 +349,9 @@ python -m app.cli read -i archive_part*.png -o restored/
 
 ### GUI workflow
 
-Encrypt: start `run_app.py` -> "QR erstellen" tab -> enter password -> "Browse Files"/"Browse Folder" (or drag & drop) -> "Generate QR" -> "Save All" -> share the images.
+Encrypt: start `run_app.py` -> "Generate QR" tab -> enter password -> "Browse Files"/"Browse Folder" (or drag & drop) -> "Generate QR" -> "Save All" -> share the images.
 
-Decrypt: start `run_app.py` -> "QR einlesen" tab -> enter the same password -> "Add QR Code File(s)" (or drag & drop) for each part -> once "N/N parts loaded" is shown, click "Decrypt and Extract to Folder" -> choose output folder.
+Decrypt: start `run_app.py` -> "Read QR" tab -> enter the same password -> "Add QR Code File(s)" (or drag & drop) for each part -> once "N/N parts loaded" is shown, click "Decrypt and Extract to Folder" -> choose output folder.
 
 ## Development
 
