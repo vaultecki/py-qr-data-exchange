@@ -87,19 +87,19 @@ def read_qr_from_image(filepath: str) -> str:
         import cv2
 
         logger.debug(f"Reading QR code with OpenCV: {filepath}")
-        image = cv2.imread(filepath)
+        pixels = cv2.imread(filepath)
 
-        if image is None:
+        if pixels is None:
             raise QRCodeNotFoundError("Image could not be read.")
 
-        detector = cv2.QRCodeDetector()
-        decoded_text, _, _ = detector.detectAndDecode(image)
+        # The Aruco-based detector finds dense QR codes that the classic one mostly misses.
+        for detector in (cv2.QRCodeDetectorAruco(), cv2.QRCodeDetector()):
+            text = detector.detectAndDecode(pixels)[0]
+            if text:
+                logger.info(f"QR code successfully read with OpenCV ({type(detector).__name__})")
+                return text
 
-        if not decoded_text:
-            raise QRCodeNotFoundError("No QR code found in image.")
-
-        logger.info("QR code successfully read with OpenCV")
-        return decoded_text
+        raise QRCodeNotFoundError("No QR code found in image.")
 
     except ImportError as e:
         raise QRCodeNotFoundError(
