@@ -13,48 +13,7 @@ finish-args:
   - --filesystem=home
 
 modules:
-  # Tcl/Tk are not part of the freedesktop runtime, so they (and tkinter
-  # itself) have to be built from source. See:
-  # https://discourse.flathub.org/t/how-can-i-package-a-python-tkinter-application/3795
-  - name: tcl9.0
-    sources:
-      - type: archive
-        url: https://prdownloads.sourceforge.net/tcl/tcl9.0.2-src.tar.gz
-        sha256: e074c6a8d9ba2cddf914ba97b6677a552d7a52a3ca102924389a05ccb249b520
-    config-opts:
-      - --disable-zipfs
-    subdir: unix
-    post-install:
-      - chmod +w ${FLATPAK_DEST}/lib/libtcl9.0.so
-      # Tcl 9 (TIP 538) no longer installs libtommath's public header, but
-      # tclTomMath.h (used by _tkinter.c) needs it. Install it manually from
-      # the bundled copy.
-      - install -Dm644 ../libtommath/tommath.h ${FLATPAK_DEST}/include/tommath.h
-
-  - name: tk9.0
-    sources:
-      - type: archive
-        url: https://prdownloads.sourceforge.net/tcl/tk9.0.2-src.tar.gz
-        sha256: 76fb852b2f167592fe8b41aa6549ce4e486dbf3b259a269646600e3894517c76
-    config-opts:
-      - --disable-zipfs
-    subdir: unix
-    post-install:
-      - chmod +w ${FLATPAK_DEST}/lib/libtcl9tk9.0.so
-
-  - name: tkinter
-    buildsystem: simple
-    build-commands:
-      - pip3 install --prefix=${FLATPAK_DEST} --no-build-isolation .
-    sources:
-      # Pinned to the commit that targets Tcl/Tk 9.0 + Python 3.12 (matching
-      # org.freedesktop.Sdk//24.08). Newer commits on this repo moved on to
-      # Python 3.13 (for the 25.08 runtime) and would fail to build here;
-      # the widely-copied "d9cb97c" example commit predates Tcl 9 support
-      # entirely and fails to compile against Tcl 9 headers.
-      - type: git
-        url: https://github.com/iwalton3/tkinter-standalone
-        commit: a0efd61bbd3f929b7b406367e56378b371d5f1d6
+  # Python, tkinter and Tcl/Tk come with the freedesktop runtime.
 
   # Generated at build time from packaging/flatpak/requirements-minimal.txt
   # via flatpak-pip-generator, see .github/workflows/release.yml.
