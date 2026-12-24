@@ -1,6 +1,8 @@
 # Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
+import gc
+
 import nacl.pwhash
 import pytest
 
@@ -24,6 +26,17 @@ def fast_argon2i():
     yield
     CryptoUtils.DEFAULT_OPSLIMIT = original_ops
     CryptoUtils.DEFAULT_MEMLIMIT = original_mem
+
+
+@pytest.fixture(autouse=True)
+def collect_tk_garbage():
+    """
+    Frees Tk objects of earlier tests on the main thread.
+
+    Otherwise the garbage collector may run in a worker thread of a later test, where
+    tkinter's Variable.__del__ blocks until it fails with "main thread is not in main loop".
+    """
+    gc.collect()
 
 
 @pytest.fixture
