@@ -9,8 +9,22 @@ permissions:
   contents: write
 
 jobs:
+  check-version:
+    name: Check version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Compare tag with the version in the code
+        run: python packaging/check_version.py "$GITHUB_REF_NAME"
+
   build-windows:
     name: Build Windows exe
+    needs: check-version
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -46,6 +60,7 @@ jobs:
 
   build-flatpak:
     name: Build Flatpak
+    needs: check-version
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
