@@ -43,8 +43,8 @@ class GuiClass:
         self.generate_tab = extra_windows.GenerateTab(notebook, MAX_QR_CODE_BYTES)
         self.read_tab = extra_windows.ReadTab(notebook)
 
-        notebook.add(self.generate_tab, text="QR erstellen")
-        notebook.add(self.read_tab, text="QR einlesen")
+        notebook.add(self.generate_tab, text="Generate QR")
+        notebook.add(self.read_tab, text="Read QR")
 
     def run(self):
         self.root.mainloop()
