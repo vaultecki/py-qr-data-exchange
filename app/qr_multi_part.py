@@ -11,7 +11,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import msgpack
-import nacl.exceptions
 import nacl.secret
 import nacl.utils
 
@@ -21,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 # Aggressive preset for best compression ratio (this is done once per generation, not per part).
 LZMA_PRESET = 9 | lzma.PRESET_EXTREME
+
+FORMAT_VERSION = 1
 
 # Capacity of the largest possible QR code (version 40, error correction L, byte mode).
 MAX_QR_TEXT_LENGTH = 2953
@@ -121,7 +122,9 @@ class MultiPartQrProcessor:
             chunk = compressed[i * max_chunk:(i + 1) * max_chunk]
             part_number = i + 1
 
-            inner = msgpack.packb({"v": 1, "p": part_number, "t": total_parts, "d": chunk})
+            inner = msgpack.packb(
+                {"v": FORMAT_VERSION, "p": part_number, "t": total_parts, "d": chunk}
+            )
 
             salt = crypt_utils.CryptoUtils.generate_salt()
             key = crypt_utils.CryptoUtils.derive_key(password=password, salt=salt)
@@ -153,36 +156,80 @@ class MultiPartQrProcessor:
             )
         return base64.b64decode(text)
 
+    @staticmethod
+    def _unpack_map(packed: bytes, expected_keys: set[str]) -> dict:
+        """Unpacks a flat msgpack map that must have exactly the expected keys."""
+        try:
+            data = msgpack.unpackb(
+                packed, max_map_len=len(expected_keys), max_array_len=0, max_ext_len=0
+            )
+        except (msgpack.exceptions.UnpackException, ValueError, TypeError) as e:
+            raise ValueError("invalid msgpack data") from e
+
+        if not isinstance(data, dict) or set(data) != expected_keys:
+            raise ValueError("unexpected data structure")
+        return data
+
+    @classmethod
+    def _unpack_outer(cls, qr_string: str) -> tuple[bytes, bytes]:
+        """Returns the validated (salt, encrypted) fields that are visible without the password."""
+        outer = cls._unpack_map(cls._decode_base64(qr_string), {"s", "e"})
+        salt, encrypted = outer["s"], outer["e"]
+
+        crypt_utils.CryptoUtils.validate_salt(salt)
+        min_length = nacl.secret.SecretBox.NONCE_SIZE + nacl.secret.SecretBox.MACBYTES
+        if not isinstance(encrypted, bytes) or len(encrypted) <= min_length:
+            raise ValueError("invalid encrypted data")
+        return salt, encrypted
+
+    @classmethod
+    def _unpack_inner(cls, packed: bytes) -> dict:
+        """Returns the validated {'v', 'p', 't', 'd'} dict of a decrypted part."""
+        inner = cls._unpack_map(packed, {"v", "p", "t", "d"})
+        version, part_number, total_parts = inner["v"], inner["p"], inner["t"]
+
+        # type() instead of isinstance(), because bool is a subclass of int.
+        if any(type(value) is not int for value in (version, part_number, total_parts)):
+            raise ValueError("version and part numbers must be integers")
+        if version != FORMAT_VERSION:
+            raise ValueError(f"unsupported format version {version}")
+        if not 1 <= part_number <= total_parts <= MAX_TOTAL_PARTS:
+            raise ValueError(f"invalid part number {part_number} of {total_parts}")
+        if not isinstance(inner["d"], bytes) or not inner["d"]:
+            raise ValueError("invalid chunk data")
+        return inner
+
     @classmethod
     def is_valid_qr_part(cls, qr_string: str) -> bool:
         """Structural check only (no password needed): does this look like one of our QR codes?"""
         try:
-            outer = msgpack.unpackb(cls._decode_base64(qr_string))
-            return isinstance(outer, dict) and "s" in outer and "e" in outer
+            cls._unpack_outer(qr_string)
+            return True
         except Exception:
             return False
 
     @classmethod
     def decrypt_part(cls, qr_string: str, password: str) -> dict:
         """
-        Decrypts a single QR code string on its own, returning its inner
-        {'v', 'p', 't', 'd'} dict. Useful to learn a part's number/total-part
+        Decrypts a single QR code string on its own, returning its validated
+        inner {'v', 'p', 't', 'd'} dict. Useful to learn a part's number/total-part
         count (or just to validate a password) without needing every part.
         """
         try:
-            packed = cls._decode_base64(qr_string)
+            salt, encrypted = cls._unpack_outer(qr_string)
         except ValueError as e:
             raise DecryptionError(f"Not a valid QR code text: {e}") from e
 
         try:
-            outer = msgpack.unpackb(packed)
-            salt = outer["s"]
             key = crypt_utils.CryptoUtils.derive_key(password=password, salt=salt)
-            inner_bytes = crypt_utils.CryptoUtils.decrypt(encrypted_data=outer["e"], key=key)
-            return msgpack.unpackb(inner_bytes)
-        except (msgpack.exceptions.UnpackException, KeyError, TypeError,
-                nacl.exceptions.CryptoError, crypt_utils.CryptoError, ValueError) as e:
+            inner_bytes = crypt_utils.CryptoUtils.decrypt(encrypted_data=encrypted, key=key)
+        except (crypt_utils.CryptoError, ValueError) as e:
             raise DecryptionError("Decryption failed. Wrong password or corrupted data.") from e
+
+        try:
+            return cls._unpack_inner(inner_bytes)
+        except ValueError as e:
+            raise DecryptionError(f"Malformed part data: {e}") from e
 
     @classmethod
     def deserialize_to_bytes(cls, qr_texts: Sequence[str], password: str) -> bytes:
@@ -202,31 +249,23 @@ class MultiPartQrProcessor:
         if len(qr_texts) > MAX_TOTAL_PARTS:
             raise ValueError(f"Too many QR codes: {len(qr_texts)}, maximum is {MAX_TOTAL_PARTS}")
 
-        parts = []
-        for qr_text in qr_texts:
-            inner = cls.decrypt_part(qr_text, password)
-            try:
-                parts.append({
-                    "part_number": inner["p"],
-                    "total_parts": inner["t"],
-                    "data": inner["d"],
-                })
-            except KeyError as e:
-                raise DecryptionError(f"Malformed part data: missing {e}") from e
+        parts = [cls.decrypt_part(qr_text, password) for qr_text in qr_texts]
 
-        total_parts = parts[0]["total_parts"]
+        total_parts = parts[0]["t"]
         for part in parts:
-            if part["total_parts"] != total_parts:
+            if part["t"] != total_parts:
                 raise ValueError("Inconsistent total_parts across parts")
 
-        part_numbers = {part["part_number"] for part in parts}
+        part_numbers = {part["p"] for part in parts}
         expected_parts = set(range(1, total_parts + 1))
         if part_numbers != expected_parts:
             missing = sorted(expected_parts - part_numbers)
             raise ValueError(f"Missing parts: {missing}")
+        if len(parts) != total_parts:
+            raise ValueError("Some parts were given more than once")
 
-        parts.sort(key=lambda part: part["part_number"])
-        compressed = b"".join(part["data"] for part in parts)
+        parts.sort(key=lambda part: part["p"])
+        compressed = b"".join(part["d"] for part in parts)
 
         logger.info(f"Assembled {total_parts} part(s)")
 
