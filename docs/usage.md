@@ -17,7 +17,7 @@ saved without losing your place in the main window.
 ### Encrypting files/folders to QR codes
 
 1. Start the app: `pyqrdataexchange-gui`, "Generate QR" tab.
-2. Enter a password (required; no length limit).
+2. Enter a password twice (required; no length limit).
 3. Select input:
    - "Browse Files": one or more files (multi-select supported)
    - "Browse Folder": a whole directory, added recursively
@@ -44,7 +44,7 @@ A part that fails to decrypt (wrong password, corrupted, or from a different tra
 
 ## Command line
 
-The password is asked for without being shown. For scripts, use `--password-file` with a UTF-8 text
+The password is asked for without being shown, twice when generating. For scripts, use `--password-file` with a UTF-8 text
 file that contains only the password, or `-` to read it from standard input:
 
 ```bash

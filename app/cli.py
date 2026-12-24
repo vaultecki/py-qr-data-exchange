@@ -38,8 +38,12 @@ def read_password_file(filename: str) -> str:
     return password
 
 
-def get_password(args) -> str | None:
-    """Returns the password, or None (after logging why) if there is no usable one."""
+def get_password(args, repeat: bool = False) -> str | None:
+    """
+    Returns the password, or None (after logging why) if there is no usable one.
+
+    With `repeat`, a password that is typed in has to be entered twice.
+    """
     if args.password_file:
         try:
             password = read_password_file(args.password_file)
@@ -50,8 +54,13 @@ def get_password(args) -> str | None:
         except (OSError, ValueError) as e:
             logger.error(f"Cannot read password file: {e}")
             return None
+    elif args.password:
+        password = args.password
     else:
-        password = args.password or getpass.getpass("Enter password: ")
+        password = getpass.getpass("Enter password: ")
+        if password and repeat and getpass.getpass("Repeat password: ") != password:
+            logger.error("The passwords do not match.")
+            return None
 
     if not password:
         logger.error("Password cannot be empty.")
@@ -83,8 +92,8 @@ def generate_qr(args):
             logger.error(f"Input path not found: {input_path}")
             return 1
 
-    # Request password
-    password = get_password(args)
+    # There is no password recovery, so a typo would make the data unreadable.
+    password = get_password(args, repeat=True)
     if password is None:
         return 1
 

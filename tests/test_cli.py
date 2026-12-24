@@ -213,3 +213,35 @@ def test_password_argument_prints_a_warning(tmp_path, monkeypatch, caplog, passw
 def test_password_and_password_file_exclude_each_other(monkeypatch):
     with pytest.raises(SystemExit):
         run_cli(monkeypatch, ["read", "-i", "x.png", "-p", "a", "--password-file", "b"])
+
+
+def test_typed_password_is_repeated_only_when_generating(tmp_path, monkeypatch, caplog):
+    f = tmp_path / "input.txt"
+    f.write_text("repeat")
+    out = tmp_path / "out.png"
+    generate = ["generate", "-i", str(f), "-o", str(out), "--save-texts"]
+    prompts = []
+
+    def answer(*passwords):
+        prompts.clear()
+        answers = iter(passwords)
+        monkeypatch.setattr(
+            cli.getpass, "getpass", lambda prompt: prompts.append(prompt) or next(answers)
+        )
+
+    answer("secret", "sceret")
+    assert run_cli(monkeypatch, generate) == 1
+    assert "do not match" in caplog.text
+    assert not out.exists()
+
+    answer("secret", "secret")
+    assert run_cli(monkeypatch, generate) == 0
+    assert prompts == ["Enter password: ", "Repeat password: "]
+
+    answer("secret")
+    text_file = tmp_path / "out_qr_texts.txt"
+    restored = tmp_path / "restored"
+    assert run_cli(
+        monkeypatch, ["decrypt", "--text-file", str(text_file), "-o", str(restored)]
+    ) == 0
+    assert (restored / "input.txt").read_text() == "repeat"
