@@ -83,6 +83,16 @@ def add_password_arguments(parser):
     )
 
 
+def check_not_an_input(output_paths: list[Path], input_paths: list[Path]) -> None:
+    """Refuses to overwrite a file that was selected as input, e.g. photo.png by its QR code."""
+    inputs = {path.resolve() for path in input_paths}
+    for path in output_paths:
+        if path.resolve() in inputs:
+            raise ValueError(
+                f"The result would overwrite the input file {path}, choose another name with -o"
+            )
+
+
 def generate_qr(args):
     """Generates QR code(s) from one or more files/directories."""
     input_paths = [Path(p) for p in args.input]
@@ -118,6 +128,7 @@ def generate_qr(args):
 
         if len(images) == 1:
             filepath = output_dir / f"{output_name}{output_ext}"
+            check_not_an_input([filepath], input_paths)
             images[0].save(str(filepath))
             logger.info(f"QR code successfully saved: {filepath}")
 
@@ -126,15 +137,19 @@ def generate_qr(args):
         else:
             logger.info(f"Content was split into {len(images)} QR codes")
 
-            for i, qr_image in enumerate(images, 1):
-                filename = f"{output_name}_part{i}_of_{len(images)}{output_ext}"
-                filepath = output_dir / filename
+            filepaths = [
+                output_dir / f"{output_name}_part{i}_of_{len(images)}{output_ext}"
+                for i in range(1, len(images) + 1)
+            ]
+            check_not_an_input(filepaths, input_paths)
+            for i, (qr_image, filepath) in enumerate(zip(images, filepaths, strict=True), 1):
                 qr_image.save(str(filepath))
                 logger.info(f"QR code {i}/{len(images)} saved: {filepath}")
 
         # Optional: Save QR texts to file
         if args.save_texts:
             text_file = output_dir / f"{output_name}_qr_texts.txt"
+            check_not_an_input([text_file], input_paths)
             with text_file.open('w') as f:
                 for i, text in enumerate(texts, 1):
                     f.write(f"# Part {i}/{len(texts)}\n")

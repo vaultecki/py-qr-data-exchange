@@ -245,3 +245,14 @@ def test_typed_password_is_repeated_only_when_generating(tmp_path, monkeypatch, 
         monkeypatch, ["decrypt", "--text-file", str(text_file), "-o", str(restored)]
     ) == 0
     assert (restored / "input.txt").read_text() == "repeat"
+
+
+def test_generate_does_not_overwrite_its_input(tmp_path, monkeypatch, caplog, password):
+    # Without -o, the name of the QR code is derived from the input.
+    f = tmp_path / "photo.png"
+    f.write_bytes(b"original")
+
+    assert run_cli(monkeypatch, ["generate", "-i", str(f), "-p", password]) == 1
+
+    assert f.read_bytes() == b"original"
+    assert "would overwrite the input file" in caplog.text
