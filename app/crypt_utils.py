@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
-import contextlib
 import logging
 
 import nacl.exceptions
@@ -87,17 +86,6 @@ class CryptoUtils:
         except Exception as e:
             logger.exception("derive_key failed")
             raise CryptoError(f"Key derivation failed: {e}") from e
-        finally:
-            # attempt to reduce lifetime of sensitive data
-            try:
-                # overwrite if mutable
-                if isinstance(password_bytes, bytearray):
-                    for i in range(len(password_bytes)):
-                        password_bytes[i] = 0
-            except Exception:
-                pass
-            with contextlib.suppress(Exception):
-                del password_bytes
 
     @staticmethod
     def encrypt(data: bytes, key: bytes) -> bytes:
