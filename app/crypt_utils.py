@@ -4,7 +4,6 @@
 import base64
 import contextlib
 import logging
-from typing import Optional
 
 import nacl.exceptions
 import nacl.pwhash
@@ -43,8 +42,8 @@ class CryptoUtils:
 
     @staticmethod
     def derive_key(password: str, salt: bytes,
-                   opslimit: Optional[int] = None,
-                   memlimit: Optional[int] = None) -> bytes:
+                   opslimit: int | None = None,
+                   memlimit: int | None = None) -> bytes:
         """
         Derives a symmetric key from a password and salt.
 

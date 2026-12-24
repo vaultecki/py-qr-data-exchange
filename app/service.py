@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
-from typing import List, Sequence, Tuple
 
 import qrcode
 from PIL import Image
@@ -20,7 +20,7 @@ class QRCodeNotFoundError(Exception):
 
 def generate_qr_from_paths(
     paths: Sequence[str], password: str, max_bytes: int
-) -> Tuple[List[Image.Image], List[str]]:
+) -> tuple[list[Image.Image], list[str]]:
     """
     Packs one or more files/directories, encrypts them and returns QR code image(s).
 
@@ -107,7 +107,7 @@ def read_qr_from_image(filepath: str) -> str:
         ) from e
 
 
-def read_multiple_qr_from_images(filepaths: List[str]) -> List[str]:
+def read_multiple_qr_from_images(filepaths: list[str]) -> list[str]:
     """
     Reads multiple QR code images.
 
@@ -134,7 +134,7 @@ def is_valid_qr_part(qr_text: str) -> bool:
     return qr_multi_part.MultiPartQrProcessor.is_valid_qr_part(qr_text)
 
 
-def get_part_info(qr_text: str, password: str) -> Tuple[int, int]:
+def get_part_info(qr_text: str, password: str) -> tuple[int, int]:
     """
     Decrypts a single QR part and returns (part_number, total_parts).
 
@@ -145,7 +145,7 @@ def get_part_info(qr_text: str, password: str) -> Tuple[int, int]:
     return inner["p"], inner["t"]
 
 
-def decrypt_qr_data(qr_texts: Sequence[str], password: str, output_dir: str) -> List[Path]:
+def decrypt_qr_data(qr_texts: Sequence[str], password: str, output_dir: str) -> list[Path]:
     """
     Decrypts QR data and extracts the resulting archive into output_dir.
 

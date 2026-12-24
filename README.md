@@ -63,8 +63,7 @@ pip install -e ".[dev]"
 
 ### Python version
 
-- Python 3.7 or higher.
-- Python 3.12+ uses the standard library's `filter='data'` sandbox for tar extraction (path-traversal guard). Below 3.12, a manual path check is used instead.
+Python 3.12 or higher. Tar extraction relies on the standard library's `filter='data'` sandbox.
 
 ### qreader vs. OpenCV
 

@@ -7,8 +7,8 @@ import logging
 import lzma
 import math
 import tarfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import List, Sequence, Union
 
 import msgpack
 import nacl.exceptions
@@ -80,7 +80,7 @@ class MultiPartQrProcessor:
         return max_chunk
 
     @classmethod
-    def serialize_paths(cls, paths: Sequence[str], password: str, max_qr_bytes: int) -> List[str]:
+    def serialize_paths(cls, paths: Sequence[str], password: str, max_qr_bytes: int) -> list[str]:
         """
         Packs the given files/directories into one or more QR code strings.
 
@@ -208,7 +208,7 @@ class MultiPartQrProcessor:
             ) from e
 
     @staticmethod
-    def extract_tar(tar_bytes: bytes, output_dir: Union[str, Path]) -> List[Path]:
+    def extract_tar(tar_bytes: bytes, output_dir: str | Path) -> list[Path]:
         """
         Safely extracts a tar archive into output_dir.
 
@@ -220,16 +220,8 @@ class MultiPartQrProcessor:
         extracted = []
         with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r") as tar:
             members = tar.getmembers()
-            if hasattr(tarfile, "data_filter"):
-                # Python 3.12+: sandboxes extraction against path traversal, device files, etc.
-                tar.extractall(output_dir, filter="data")
-            else:
-                base = output_dir.resolve()
-                for member in members:
-                    member_path = (base / member.name).resolve()
-                    if member_path != base and base not in member_path.parents:
-                        raise ValueError(f"Unsafe path in archive: {member.name}")
-                tar.extractall(output_dir)
+            # Sandboxes extraction against path traversal, device files, etc.
+            tar.extractall(output_dir, filter="data")
 
             for member in members:
                 if member.isfile():

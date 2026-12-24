@@ -9,7 +9,6 @@ import threading
 import tkinter
 from pathlib import Path
 from tkinter import Toplevel, filedialog, messagebox, ttk
-from typing import List
 
 from PIL import Image
 
@@ -34,7 +33,7 @@ class GenerateTab(ttk.Frame):
         logger.debug("init generate tab")
 
         self.controller = QrExchangeController(max_qr_bytes)
-        self.selected_paths: List[str] = []
+        self.selected_paths: list[str] = []
 
         self.label_password = ttk.Label(self, text="Password:")
         self.label_password.grid(row=0, column=0, padx=5, pady=5, sticky=tkinter.E)
@@ -182,7 +181,7 @@ class GenerateTab(ttk.Frame):
 
 
 class QrWindow(Toplevel):
-    def __init__(self, master, qr_codes: List[Image.Image], qr_texts: List[str]):
+    def __init__(self, master, qr_codes: list[Image.Image], qr_texts: list[str]):
         super().__init__(master)
         logger.info("open qr code display window")
 
@@ -541,7 +540,7 @@ class ReadTab(ttk.Frame):
 
         self._start_adding_files(list(filepaths))
 
-    def _start_adding_files(self, filepaths: List[str]):
+    def _start_adding_files(self, filepaths: list[str]):
         """Kicks off the background worker that reads/decrypts the given files."""
         password = self.password_var.get()
 

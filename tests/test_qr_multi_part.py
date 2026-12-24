@@ -135,9 +135,7 @@ def test_extract_tar_rejects_path_traversal(tmp_path):
         tar.addfile(info, io.BytesIO(payload))
 
     out_dir = tmp_path / "out"
-    # ValueError on Python < 3.12 (manual check); tarfile.FilterError (3.12+ data filter) otherwise.
-    expected_errors = (ValueError, getattr(tarfile, "FilterError", ValueError))
-    with pytest.raises(expected_errors):
+    with pytest.raises(tarfile.FilterError):
         MultiPartQrProcessor.extract_tar(buffer.getvalue(), str(out_dir))
 
     assert not (tmp_path / "evil.txt").exists()
