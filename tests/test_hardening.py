@@ -303,3 +303,56 @@ def test_generate_refuses_special_files(tmp_path, password, no_key_derivation):
     os.mkfifo(folder / "pipe")
     with pytest.raises(ArchiveError, match="other than files and folders"):
         MultiPartQrProcessor.serialize_paths([str(folder)], password, 2953)
+
+
+# --- links ---
+
+@pytest.mark.parametrize("member_type", [tarfile.SYMTYPE, tarfile.LNKTYPE])
+@pytest.mark.parametrize("target", ["good.txt", "../outside", "/etc/passwd"])
+def test_links_are_refused(tmp_path, member_type, target):
+    tar_bytes = make_tar(GOOD_FILE, ("link", member_type, {"linkname": target}))
+    assert_refused(tar_bytes, tmp_path / "out", "contains a link")
+
+
+def symlink_or_skip(link, target):
+    try:
+        link.symlink_to(target)
+    except OSError as e:  # Windows without developer mode
+        pytest.skip(f"cannot create symlinks: {e}")
+
+
+def roundtrip(paths, password, out):
+    texts = MultiPartQrProcessor.serialize_paths([str(p) for p in paths], password, 2953)
+    tar_bytes = MultiPartQrProcessor.deserialize_to_bytes(texts, password)
+    return MultiPartQrProcessor.extract_tar(tar_bytes, out)
+
+
+@pytest.mark.parametrize("target", ["real", "real/file.txt", "missing", "."])
+def test_generate_refuses_symlinks_in_folders(tmp_path, password, no_key_derivation, target):
+    folder = tmp_path / "folder"
+    (folder / "real").mkdir(parents=True)
+    (folder / "real" / "file.txt").write_text("x")
+    symlink_or_skip(folder / "link", target)
+    with pytest.raises(ValueError, match="symbolic link"):
+        MultiPartQrProcessor.serialize_paths([str(folder)], password, 2953)
+
+
+def test_generate_follows_a_selected_symlink(tmp_path, password):
+    (tmp_path / "real.txt").write_text("content")
+    link = tmp_path / "link.txt"
+    symlink_or_skip(link, "real.txt")
+    [extracted] = roundtrip([link], password, tmp_path / "out")
+    assert extracted.name == "link.txt"
+    assert extracted.read_text() == "content"
+    assert not extracted.is_symlink()
+
+
+def test_generate_stores_hard_links_as_regular_files(tmp_path, password):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    (folder / "a.txt").write_text("content")
+    os.link(folder / "a.txt", folder / "b.txt")
+    extracted = roundtrip([folder], password, tmp_path / "out")
+    assert sorted((p.name, p.read_text()) for p in extracted) == [
+        ("a.txt", "content"), ("b.txt", "content"),
+    ]

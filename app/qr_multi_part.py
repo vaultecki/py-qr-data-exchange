@@ -6,6 +6,7 @@ import io
 import logging
 import lzma
 import math
+import os
 import tarfile
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
@@ -65,9 +66,11 @@ class MultiPartQrProcessor:
     def _build_tar(cls, paths: Sequence[str]) -> bytes:
         """Bundles the given files/directories into an in-memory tar archive."""
         buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w") as tar:
+        # dereference stores hard links as regular files, since links are refused when reading.
+        with tarfile.open(fileobj=buffer, mode="w", dereference=True) as tar:
             for path in paths:
                 p = Path(path)
+                cls._refuse_symlinks(p)
                 tar.add(str(p), arcname=p.name)
         tar_bytes = buffer.getvalue()
 
@@ -75,6 +78,18 @@ class MultiPartQrProcessor:
         with cls._open_tar(tar_bytes) as tar:
             cls._checked_members(tar, tar_bytes)
         return tar_bytes
+
+    @staticmethod
+    def _refuse_symlinks(folder: Path) -> None:
+        """
+        Refuses symlinks inside a folder, because following them could silently
+        include files from anywhere. A link that was selected itself is followed.
+        """
+        for root, dirs, files in os.walk(folder):
+            for name in dirs + files:
+                path = Path(root, name)
+                if path.is_symlink():
+                    raise ValueError(f"Folder contains a symbolic link: {path}")
 
     @staticmethod
     def _max_chunk_size(max_qr_bytes: int) -> int:
@@ -350,7 +365,7 @@ class MultiPartQrProcessor:
 
         # The same file may legitimately occur twice (the last one wins), but a path
         # can't be a file and a folder at once.
-        files = {PurePosixPath(member.name) for member in members if not member.isdir()}
+        files = {PurePosixPath(member.name) for member in members if member.isreg()}
         for member in members:
             path = PurePosixPath(member.name)
             if (member.isdir() and path in files) or not files.isdisjoint(path.parents):
@@ -364,8 +379,10 @@ class MultiPartQrProcessor:
             raise ArchiveError(f"Name in archive is too long: {name[:50]!r}...")
         if member.size < 0:
             raise ArchiveError(f"Invalid size in archive: {name!r}")
+        if member.issym() or member.islnk():
+            raise ArchiveError(f"Archive contains a link: {name!r}")
         is_regular = member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.issparse()
-        if not (is_regular or member.isdir() or member.issym() or member.islnk()):
+        if not (is_regular or member.isdir()):
             raise ArchiveError(f"Archive contains something other than files and folders: {name!r}")
 
     @classmethod
@@ -399,7 +416,6 @@ class MultiPartQrProcessor:
 
 
 if __name__ == "__main__":
-    import os
     import random
     import shutil
     import tempfile
