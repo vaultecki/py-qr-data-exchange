@@ -1,6 +1,7 @@
 # Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
+import io
 import sys
 
 import pytest
@@ -150,3 +151,65 @@ def test_generate_warns_about_many_parts_without_asking(
     out = tmp_path / "out.png"
     assert run_cli(monkeypatch, ["generate", "-i", str(f), "-o", str(out), "-p", password]) == 0
     assert "This needs 1 QR codes" in caplog.text
+
+
+def test_password_file_roundtrip_with_stdin(tmp_path, monkeypatch, caplog):
+    f = tmp_path / "input.txt"
+    f.write_text("password file")
+    password_file = tmp_path / "password.txt"
+    # Byte order mark and Windows line ending, as written by some editors
+    password_file.write_bytes("\ufeff p\u00e4ss word \r\n".encode())
+    rc = run_cli(monkeypatch, [
+        "generate", "-i", str(f), "-o", str(tmp_path / "out.png"), "--save-texts",
+        "--password-file", str(password_file),
+    ])
+    assert rc == 0
+
+    stdin = io.TextIOWrapper(io.BytesIO(" p\u00e4ss word ".encode()))
+    monkeypatch.setattr(sys, "stdin", stdin)
+    restored = tmp_path / "restored"
+    rc = run_cli(monkeypatch, [
+        "decrypt", "--text-file", str(tmp_path / "out_qr_texts.txt"), "-o", str(restored),
+        "--password-file", "-",
+    ])
+    assert rc == 0
+    assert (restored / "input.txt").read_text() == "password file"
+    assert "process list" not in caplog.text
+
+
+@pytest.mark.parametrize("content", [None, b"", b"\n", b"secret\nsecond line\n", b"secret\xff"])
+def test_unusable_password_file_is_an_error(tmp_path, monkeypatch, caplog, content):
+    f = tmp_path / "input.txt"
+    f.write_text("x")
+    password_file = tmp_path / "password.txt"
+    if content is not None:
+        password_file.write_bytes(content)
+    out = tmp_path / "out.png"
+
+    rc = run_cli(monkeypatch, [
+        "generate", "-i", str(f), "-o", str(out), "--password-file", str(password_file),
+    ])
+
+    assert rc == 1
+    assert not out.exists()
+    assert "secret" not in caplog.text
+
+
+def test_password_argument_prints_a_warning(tmp_path, monkeypatch, caplog, password):
+    f = tmp_path / "input.txt"
+    f.write_text("x")
+    args = ["generate", "-i", str(f), "-o", str(tmp_path / "out.png")]
+
+    assert run_cli(monkeypatch, [*args, "-p", password]) == 0
+    assert "process list" in caplog.text
+    assert password not in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt: password)
+    assert run_cli(monkeypatch, args) == 0
+    assert "process list" not in caplog.text
+
+
+def test_password_and_password_file_exclude_each_other(monkeypatch):
+    with pytest.raises(SystemExit):
+        run_cli(monkeypatch, ["read", "-i", "x.png", "-p", "a", "--password-file", "b"])

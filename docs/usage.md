@@ -44,7 +44,18 @@ A part that fails to decrypt (wrong password, corrupted, or from a different tra
 
 ## Command line
 
-If `-p` is left out, the password is asked for without being shown.
+The password is asked for without being shown. For scripts, use `--password-file` with a UTF-8 text
+file that contains only the password, or `-` to read it from standard input:
+
+```bash
+pyqrdataexchange generate -i input_file.txt --password-file password.txt
+some-password-manager get backup | pyqrdataexchange generate -i input_file.txt --password-file -
+```
+
+Make sure that only you can read the file (`chmod 600 password.txt`).
+
+`-p`/`--password` also works, but isn't recommended: the password ends up in the shell history and
+is visible in the process list. The program prints a warning when it is used.
 
 `-v`/`--verbose` is a global flag and must come before the subcommand: `pyqrdataexchange -v generate ...`.
 
@@ -59,9 +70,6 @@ pyqrdataexchange generate -i file_a.txt file_b.pdf some_folder/
 
 # custom output prefix
 pyqrdataexchange generate -i input_file.txt -o my_qr.png
-
-# password via argument (visible in shell history/process list)
-pyqrdataexchange generate -i input_file.txt -p mypassword
 
 # also write the QR text(s) to a .txt file
 pyqrdataexchange generate -i large_file.pdf --save-texts
