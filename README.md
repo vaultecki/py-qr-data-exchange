@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="packaging/icon/logo.png" width="360" alt="PyQrDataExchange logo: an arrow containing a QR code">
+  <img src="packaging/icon/icon.svg" width="160" alt="PyQrDataExchange logo: a QR code with a padlock in one corner">
 </p>
 
 # PyQrDataExchange
