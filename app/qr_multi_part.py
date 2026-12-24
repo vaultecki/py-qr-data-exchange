@@ -22,6 +22,11 @@ logger = logging.getLogger(__name__)
 # Aggressive preset for best compression ratio (this is done once per generation, not per part).
 LZMA_PRESET = 9 | lzma.PRESET_EXTREME
 
+# Capacity of the largest possible QR code (version 40, error correction L, byte mode).
+MAX_QR_TEXT_LENGTH = 2953
+# Every part costs a full Argon2i run, so this is already close to an hour of key derivation.
+MAX_TOTAL_PARTS = 10_000
+
 
 class DecryptionError(Exception):
     """Raised when a part cannot be decrypted (wrong password or corrupted data)."""
@@ -104,7 +109,13 @@ class MultiPartQrProcessor:
 
         max_chunk = cls._max_chunk_size(max_qr_bytes)
         total_parts = max(1, math.ceil(len(compressed) / max_chunk))
+        if total_parts > MAX_TOTAL_PARTS:
+            raise ValueError(
+                f"Content is too large: it would need {total_parts} QR codes, "
+                f"maximum is {MAX_TOTAL_PARTS}"
+            )
 
+        size_limit = min(max_qr_bytes, MAX_QR_TEXT_LENGTH)
         qr_strings = []
         for i in range(total_parts):
             chunk = compressed[i * max_chunk:(i + 1) * max_chunk]
@@ -118,10 +129,10 @@ class MultiPartQrProcessor:
             outer = msgpack.packb({"s": salt, "e": encrypted})
 
             qr_string = base64.b64encode(outer).decode("ascii")
-            if len(qr_string) > max_qr_bytes:
+            if len(qr_string) > size_limit:
                 raise ValueError(
                     f"Part {part_number} is too large at {len(qr_string)} bytes. "
-                    f"Maximum size: {max_qr_bytes} bytes"
+                    f"Maximum size: {size_limit} bytes"
                 )
 
             qr_strings.append(qr_string)
@@ -131,23 +142,40 @@ class MultiPartQrProcessor:
         return qr_strings
 
     @staticmethod
-    def is_valid_qr_part(qr_string: str) -> bool:
+    def _decode_base64(qr_string: str) -> bytes:
+        """Decodes a QR code's text, refusing anything that cannot have come from a QR code."""
+        # Pasted texts may contain line breaks, which don't count towards the limit.
+        text = "".join(qr_string.split())
+        if len(text) > MAX_QR_TEXT_LENGTH:
+            raise ValueError(
+                f"QR code text is too long: {len(text)} characters, "
+                f"maximum is {MAX_QR_TEXT_LENGTH}"
+            )
+        return base64.b64decode(text)
+
+    @classmethod
+    def is_valid_qr_part(cls, qr_string: str) -> bool:
         """Structural check only (no password needed): does this look like one of our QR codes?"""
         try:
-            outer = msgpack.unpackb(base64.b64decode(qr_string))
+            outer = msgpack.unpackb(cls._decode_base64(qr_string))
             return isinstance(outer, dict) and "s" in outer and "e" in outer
         except Exception:
             return False
 
-    @staticmethod
-    def decrypt_part(qr_string: str, password: str) -> dict:
+    @classmethod
+    def decrypt_part(cls, qr_string: str, password: str) -> dict:
         """
         Decrypts a single QR code string on its own, returning its inner
         {'v', 'p', 't', 'd'} dict. Useful to learn a part's number/total-part
         count (or just to validate a password) without needing every part.
         """
         try:
-            outer = msgpack.unpackb(base64.b64decode(qr_string))
+            packed = cls._decode_base64(qr_string)
+        except ValueError as e:
+            raise DecryptionError(f"Not a valid QR code text: {e}") from e
+
+        try:
+            outer = msgpack.unpackb(packed)
             salt = outer["s"]
             key = crypt_utils.CryptoUtils.derive_key(password=password, salt=salt)
             inner_bytes = crypt_utils.CryptoUtils.decrypt(encrypted_data=outer["e"], key=key)
@@ -170,6 +198,9 @@ class MultiPartQrProcessor:
         """
         if not qr_texts:
             raise ValueError("No QR codes provided")
+        # Checked up front, before spending an Argon2i run on every one of them.
+        if len(qr_texts) > MAX_TOTAL_PARTS:
+            raise ValueError(f"Too many QR codes: {len(qr_texts)}, maximum is {MAX_TOTAL_PARTS}")
 
         parts = []
         for qr_text in qr_texts:
