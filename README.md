@@ -34,7 +34,7 @@ pip install .
 
 ### qreader (optional)
 
-QR codes are read with OpenCV by default. The [`qreader`](https://pypi.org/project/qreader/) library can be added as an alternative; it is tried first, with OpenCV as the fallback. It pulls in considerably larger dependencies:
+QR codes are read with OpenCV by default. The [`qreader`](https://pypi.org/project/qreader/) library can be added as an alternative; it is tried first, with OpenCV as the fallback. It pulls in considerably larger dependencies, one of them [under the AGPL-3.0](#third-party-software):
 
 ```bash
 pip install ".[qreader]"
@@ -390,6 +390,17 @@ python -m app.service
 
 Copyright 2025 ecki
 SPDX-License-Identifier: Apache-2.0
+
+### Third-party software
+
+The downloads contain other software under its own licenses, mostly MIT, BSD, Apache-2.0 and similar ones:
+
+- **Windows:** all license texts are in `PyQRDataExchange-<version>-windows-licenses.txt` next to the `.exe` on the release page.
+- **Flatpak:** the license texts are inside the package, next to each Python package (`/app/lib/python3.*/site-packages/*.dist-info/`) and in `/app/share/licenses/`.
+
+The Flatpak contains [FFmpeg](https://ffmpeg.org) as part of [opencv-python](https://github.com/opencv/opencv-python), as separate shared libraries under the LGPL 2.1 or later. The sources and build scripts are available from these projects.
+
+The optional `qreader` extra is not part of the downloads. It installs [ultralytics](https://github.com/ultralytics/ultralytics), which is licensed under the **AGPL-3.0**. Keep this in mind if you want to redistribute a version that includes it.
 
 ## Contributing
 
