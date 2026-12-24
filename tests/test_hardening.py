@@ -455,3 +455,72 @@ def test_generate_counts_files_before_reading_them(tmp_path, monkeypatch, passwo
     )
     with pytest.raises(ValueError, match="more than 3 files and folders"):
         MultiPartQrProcessor.serialize_paths([str(folder)], password, 2953)
+
+
+def test_generate_counts_individually_selected_files(tmp_path, monkeypatch, password):
+    paths = [tmp_path / name for name in "abcd"]
+    for path in paths:
+        path.touch()
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_MEMBERS", 3)
+    assert len(roundtrip(paths[:3], password, tmp_path / "out")) == 3
+
+    monkeypatch.setattr(
+        qr_multi_part.tarfile, "open", lambda *a, **k: pytest.fail("not refused early enough")
+    )
+    with pytest.raises(ValueError, match="more than 3 files and folders"):
+        MultiPartQrProcessor.serialize_paths([str(p) for p in paths], password, 2953)
+
+
+@pytest.fixture
+def largest_buffer(monkeypatch):
+    """Records how large the archive got in memory."""
+    sizes = [0]
+    original = qr_multi_part._LimitedBuffer.write
+
+    def write(self, data):
+        result = original(self, data)
+        sizes[0] = max(sizes[0], self.tell())
+        return result
+
+    monkeypatch.setattr(qr_multi_part._LimitedBuffer, "write", write)
+    return sizes
+
+
+def test_generate_stops_when_only_metadata_exceeds_the_limit(
+    tmp_path, monkeypatch, password, no_key_derivation, largest_buffer
+):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    for number in range(100):
+        (folder / f"{number}_{'long_name' * 15}").touch()  # needs extra pax headers
+    limit = 20_000
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_SIZE", limit)
+    with pytest.raises(ValueError, match="too large"):
+        MultiPartQrProcessor.serialize_paths([str(folder)], password, 2953)
+    assert 0 < largest_buffer[0] <= limit
+
+
+def test_generate_stops_when_a_file_grows_after_the_check(
+    tmp_path, monkeypatch, password, no_key_derivation, largest_buffer
+):
+    file = tmp_path / "growing.bin"
+    file.write_bytes(b"small")
+    limit = 20_000
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_SIZE", limit)
+    original = MultiPartQrProcessor._check_input
+
+    def check_then_grow(paths):
+        original(paths)
+        file.write_bytes(bytes(50 * limit))
+
+    monkeypatch.setattr(MultiPartQrProcessor, "_check_input", check_then_grow)
+    with pytest.raises(ValueError, match="too large"):
+        MultiPartQrProcessor.serialize_paths([str(file)], password, 2953)
+    assert 0 < largest_buffer[0] <= limit
+
+
+def test_archive_exactly_at_the_limit_can_be_generated(tmp_path, monkeypatch, password):
+    file = tmp_path / "file.bin"
+    file.write_bytes(bytes(5000))
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_SIZE", tarfile.RECORDSIZE)
+    assert len(roundtrip([file], password, tmp_path / "out")) == 1

@@ -62,6 +62,22 @@ class ArchiveError(ValueError):
     pass
 
 
+class _LimitedBuffer(io.BytesIO):
+    """
+    Refuses to grow beyond MAX_ARCHIVE_SIZE.
+
+    Checking the file sizes beforehand is not enough: tar headers take up space as well,
+    and files can grow in the meantime.
+    """
+
+    def write(self, data) -> int:
+        if self.tell() + len(data) > MAX_ARCHIVE_SIZE:
+            raise ValueError(
+                f"Content is too large: the archive exceeds the maximum of {MAX_ARCHIVE_SIZE} bytes"
+            )
+        return super().write(data)
+
+
 class MultiPartQrProcessor:
     """
     Packs one or more files/directories into a set of QR-code strings and back.
@@ -81,7 +97,7 @@ class MultiPartQrProcessor:
         unique_paths = {Path(path).absolute(): Path(path) for path in paths}.values()
         cls._check_input(unique_paths)
 
-        buffer = io.BytesIO()
+        buffer = _LimitedBuffer()
         # dereference stores hard links as regular files, since links are refused when reading.
         with tarfile.open(fileobj=buffer, mode="w", dereference=True) as tar:
             for p in unique_paths:
@@ -104,7 +120,14 @@ class MultiPartQrProcessor:
         return tar_bytes
 
     @staticmethod
-    def _check_input(paths: Iterable[Path]) -> None:
+    def _check_entry_count(count: int) -> None:
+        if count > MAX_ARCHIVE_MEMBERS:
+            raise ValueError(
+                f"Content is too large: more than {MAX_ARCHIVE_MEMBERS} files and folders"
+            )
+
+    @classmethod
+    def _check_input(cls, paths: Iterable[Path]) -> None:
         """
         Refuses unsuitable input before any file content is read into memory.
 
@@ -114,18 +137,15 @@ class MultiPartQrProcessor:
         total_size = 0
         total_entries = 0
         for selected in paths:
-            total_entries += 1
             files = [selected]
+            total_entries += 1
+            cls._check_entry_count(total_entries)
             if selected.is_dir():
                 files = []
                 for root, dirs, names in os.walk(selected):
                     # Even empty files take up space in the archive.
                     total_entries += len(dirs) + len(names)
-                    if total_entries > MAX_ARCHIVE_MEMBERS:
-                        raise ValueError(
-                            f"Content is too large: more than {MAX_ARCHIVE_MEMBERS} "
-                            f"files and folders"
-                        )
+                    cls._check_entry_count(total_entries)
                     for name in dirs + names:
                         path = Path(root, name)
                         if path.is_symlink():
@@ -186,10 +206,6 @@ class MultiPartQrProcessor:
             raise ValueError("No input paths provided")
 
         tar_bytes = cls._build_tar(paths)
-        if len(tar_bytes) > MAX_ARCHIVE_SIZE:
-            raise ValueError(
-                f"Content is too large: {len(tar_bytes)} bytes, maximum is {MAX_ARCHIVE_SIZE}"
-            )
         compressed = lzma.compress(tar_bytes, preset=LZMA_PRESET)
         logger.info(
             f"Packed {len(paths)} path(s): "
