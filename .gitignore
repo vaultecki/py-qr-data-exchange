@@ -70,3 +70,6 @@ target/
 packaging/flatpak/python3-requirements.json
 packaging/flatpak/*.zip
 
+
+# QR codes from past releases, used by the compatibility tests
+!tests/data/*.png
