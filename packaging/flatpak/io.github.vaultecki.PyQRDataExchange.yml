@@ -6,8 +6,9 @@ command: pyqrdataexchange-gui
 
 finish-args:
   - --share=ipc
-  - --socket=fallback-x11
-  - --socket=wayland
+  # Tk only supports X11. fallback-x11 would withhold it in Wayland sessions, where the
+  # app needs it to run through XWayland.
+  - --socket=x11
   - --device=dri
   - --filesystem=home
 
