@@ -88,12 +88,18 @@ pyqrdataexchange generate -i notes.txt photo.jpg documents/ -o backup.png
 pyqrdataexchange read -i backup_part*.png -o restored/
 ```
 
+For a paper backup, create a PDF with one sturdier QR code per page:
+
+```bash
+pyqrdataexchange generate -i keys.txt --print -o backup.pdf
+```
+
 More in the [usage guide](docs/usage.md).
 
 ## Good to know
 
 - **There is no password recovery.** Without the password, the data is lost.
-- **Test printed codes** by reading them back before you rely on them. Full-size codes are dense; see [Printing](docs/usage.md#printing).
+- **Test printed codes** by reading them back before you rely on them. Use the print mode, as normal codes are very dense; see [Printing](docs/usage.md#printing).
 - **Size adds up quickly.** 10 KB of already compressed content need 5 QR codes, 1 MB more than 450. See [Size limits](docs/usage.md#size-limits).
 
 ## Security

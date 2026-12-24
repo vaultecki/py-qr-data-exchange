@@ -38,6 +38,7 @@ py-qr-data-exchange/
 │   ├── service.py           # QR generation/reading orchestration
 │   ├── qr_multi_part.py     # packaging, per-part encryption, reassembly, tar extraction
 │   ├── crypt_utils.py       # Argon2i + NaCl SecretBox
+│   ├── print_pdf.py         # PDF for paper backups
 │   └── extra_windows.py     # GUI tabs (GenerateTab, ReadTab) and the QR result window
 ├── tests/                   # pytest suite
 ├── docs/                    # documentation

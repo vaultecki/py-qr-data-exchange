@@ -23,8 +23,9 @@ saved without losing your place in the main window.
    - "Browse Folder": a whole directory, added recursively
    - or drag & drop files/folders directly onto the field (requires `tkinterdnd2`, see
      [Installation](../README.md#optional-extras))
-4. Click "Generate QR". Each QR code involves its own key derivation, so payloads needing many QR codes take correspondingly longer than a single one.
-5. A navigation window opens (used the same way for one part or many):
+4. For a paper backup, select "Paper backup", see [Printing](#printing).
+5. Click "Generate QR". Each QR code involves its own key derivation, so payloads needing many QR codes take correspondingly longer than a single one.
+6. A navigation window opens (used the same way for one part or many):
    - "◄ Previous" / "Next ►" to browse parts
    - "Save Current": save the currently displayed QR code image
    - "Save All": save all QR codes to a folder, including `.txt` files with the QR text (these can be re-imported directly when decrypting)
@@ -70,6 +71,9 @@ pyqrdataexchange generate -i file_a.txt file_b.pdf some_folder/
 
 # custom output prefix
 pyqrdataexchange generate -i input_file.txt -o my_qr.png
+
+# PDF for a paper backup, see "Printing" below
+pyqrdataexchange generate -i input_file.txt --print
 
 # also write the QR text(s) to a .txt file
 pyqrdataexchange generate -i large_file.pdf --save-texts
@@ -123,12 +127,41 @@ pyqrdataexchange decrypt --text-file qr_texts.txt -o restored/
 
 ## Printing
 
-Full-size codes are very dense. Print them large, or use a smaller `--max-size` to get more but
-coarser codes:
+The print mode creates an A4 PDF for paper backups, with one QR code per page and short
+instructions for restoring:
+
+- **GUI:** select "Paper backup" before clicking "Generate QR", then "Save PDF for printing".
+- **Command line:**
+
+  ```bash
+  pyqrdataexchange generate -i keys.txt --print -o backup.pdf
+  ```
+
+The QR codes are coarser than usual (1000 instead of 2953 bytes) and use error correction level Q,
+so they can tolerate stains and slightly blurry photos much better. In return, more of them are
+needed: 10 KB of already compressed content take about 16 pages. `--max-size` changes the size, up
+to 1663 bytes. The data format is the same as for all other QR codes.
+
+### Title, date and part numbers
+
+**Everything printed next to the QR code can be read without the password.** That is why title,
+date and "Part X of Y" are left out by default. To print them, fill in the fields below "Paper
+backup", or use:
 
 ```bash
-pyqrdataexchange generate -i notes.txt --max-size 1000
+pyqrdataexchange generate -i keys.txt --print --title "Home server" --date --part-numbers
 ```
 
-Always read a printed backup back in once before relying on it: photograph or scan the codes, then
-restore them into an empty folder. Keep the password somewhere else. Without it, the data is lost.
+Without part numbers, a missing page only becomes apparent when restoring. The instructions on every
+page mention this program, so it is always visible that the page contains encrypted data.
+
+### Restoring
+
+1. Scan or photograph every page and save it as a PNG or JPG image, one page per image. **PDF files
+   cannot be read**, so set your scanner to PNG or JPG.
+2. Load all images as usual, in any order.
+
+Print at 100 % or "fit to page", scan with 150 dpi or more, and hold the camera straight. Always test
+a printed backup by restoring it into an empty folder before relying on it: this mode has been tested
+with simulated scans, not with every printer and camera. Keep the password somewhere else. Without
+it, the data is lost.

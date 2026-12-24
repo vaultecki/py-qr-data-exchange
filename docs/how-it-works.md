@@ -64,6 +64,8 @@ The format hasn't changed since v0.3.1. Regression tests with QR codes from past
 
 **Bundling via tar.** Multiple files/folders are bundled with the standard-library `tarfile` before compression; there is no separate filename field, since names and directory structure come from the archive.
 
+**Sturdier codes for paper.** QR codes normally use error correction level L, which fits the most data. The print mode uses level Q, which tolerates about 25 % damage instead of 7 %, and fewer bytes per code. Only the QR code image differs, the text inside has the same format.
+
 ## Encryption
 
 - Algorithm: NaCl SecretBox (XSalsa20 + Poly1305)
