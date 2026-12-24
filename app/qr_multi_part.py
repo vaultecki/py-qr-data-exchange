@@ -8,7 +8,7 @@ import lzma
 import math
 import tarfile
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import msgpack
 import nacl.secret
@@ -31,6 +31,8 @@ MAX_TOTAL_PARTS = 10_000
 MAX_ARCHIVE_SIZE = 256 * 1024 * 1024
 # Decoding our own preset needs about 65 MB; the stream itself could demand up to 4 GB.
 LZMA_MEMORY_LIMIT = 128 * 1024 * 1024
+MAX_ARCHIVE_MEMBERS = 100_000
+MAX_MEMBER_NAME_LENGTH = 4096
 
 DECOMPRESSION_ERROR = (
     "Decompression failed. Parts may be corrupted or come from different encryption runs."
@@ -39,6 +41,11 @@ DECOMPRESSION_ERROR = (
 
 class DecryptionError(Exception):
     """Raised when a part cannot be decrypted (wrong password or corrupted data)."""
+    pass
+
+
+class ArchiveError(ValueError):
+    """Raised when the tar archive is malformed or contains something unsafe."""
     pass
 
 
@@ -54,15 +61,20 @@ class MultiPartQrProcessor:
     where t == 1 -- there's no separate "single-part" format anymore.
     """
 
-    @staticmethod
-    def _build_tar(paths: Sequence[str]) -> bytes:
+    @classmethod
+    def _build_tar(cls, paths: Sequence[str]) -> bytes:
         """Bundles the given files/directories into an in-memory tar archive."""
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w") as tar:
             for path in paths:
                 p = Path(path)
                 tar.add(str(p), arcname=p.name)
-        return buffer.getvalue()
+        tar_bytes = buffer.getvalue()
+
+        # Refuse now what would be refused when reading, instead of after the QR codes are printed.
+        with cls._open_tar(tar_bytes) as tar:
+            cls._checked_members(tar, tar_bytes)
+        return tar_bytes
 
     @staticmethod
     def _max_chunk_size(max_qr_bytes: int) -> int:
@@ -304,7 +316,60 @@ class MultiPartQrProcessor:
         return data
 
     @staticmethod
-    def extract_tar(tar_bytes: bytes, output_dir: str | Path) -> list[Path]:
+    def _open_tar(tar_bytes: bytes) -> tarfile.TarFile:
+        try:
+            # "r:" instead of "r": the latter would also transparently decompress
+            # gzip/bz2/xz data, bypassing the size limit.
+            return tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:")
+        except tarfile.TarError as e:
+            raise ArchiveError(f"Invalid archive: {e}") from e
+
+    @classmethod
+    def _checked_members(cls, tar: tarfile.TarFile, tar_bytes: bytes) -> list[tarfile.TarInfo]:
+        """Reads all members of the archive, refusing it as a whole if any of them is invalid."""
+        members: list[tarfile.TarInfo] = []
+        end = 0
+        try:
+            for member in tar:
+                if len(members) >= MAX_ARCHIVE_MEMBERS:
+                    raise ArchiveError(
+                        f"Archive contains more than {MAX_ARCHIVE_MEMBERS} files and folders"
+                    )
+                cls._check_member(member)
+                members.append(member)
+                size = member.size if member.isreg() else 0
+                end = member.offset_data + math.ceil(size / tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+        except ArchiveError:
+            raise
+        except (tarfile.TarError, ValueError, OverflowError, RecursionError) as e:
+            raise ArchiveError(f"Invalid archive: {e}") from e
+
+        # tarfile silently stops at a damaged header, which would drop the remaining files.
+        if end > len(tar_bytes) or tar_bytes.count(0, end) != len(tar_bytes) - end:
+            raise ArchiveError("Invalid archive: damaged or truncated")
+
+        # The same file may legitimately occur twice (the last one wins), but a path
+        # can't be a file and a folder at once.
+        files = {PurePosixPath(member.name) for member in members if not member.isdir()}
+        for member in members:
+            path = PurePosixPath(member.name)
+            if (member.isdir() and path in files) or not files.isdisjoint(path.parents):
+                raise ArchiveError(f"Archive uses a file as a folder: {member.name!r}")
+        return members
+
+    @staticmethod
+    def _check_member(member: tarfile.TarInfo) -> None:
+        name = member.name
+        if len(name) > MAX_MEMBER_NAME_LENGTH:
+            raise ArchiveError(f"Name in archive is too long: {name[:50]!r}...")
+        if member.size < 0:
+            raise ArchiveError(f"Invalid size in archive: {name!r}")
+        is_regular = member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.issparse()
+        if not (is_regular or member.isdir() or member.issym() or member.islnk()):
+            raise ArchiveError(f"Archive contains something other than files and folders: {name!r}")
+
+    @classmethod
+    def extract_tar(cls, tar_bytes: bytes, output_dir: str | Path) -> list[Path]:
         """
         Safely extracts a tar archive into output_dir.
 
@@ -312,12 +377,18 @@ class MultiPartQrProcessor:
             List of extracted file paths (directories are created but not listed).
         """
         output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
         extracted = []
-        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r") as tar:
-            members = tar.getmembers()
-            # Sandboxes extraction against path traversal, device files, etc.
-            tar.extractall(output_dir, filter="data")
+        with cls._open_tar(tar_bytes) as tar:
+            # Everything is checked before the first write, so a refused archive leaves no traces.
+            members = cls._checked_members(tar, tar_bytes)
+            for member in members:
+                try:
+                    tarfile.data_filter(member, str(output_dir))
+                except tarfile.FilterError as e:
+                    raise ArchiveError(f"Unsafe path in archive: {e}") from e
+
+            output_dir.mkdir(parents=True, exist_ok=True)
+            tar.extractall(output_dir, members=members, filter="data")
 
             for member in members:
                 if member.isfile():

@@ -4,8 +4,11 @@
 """Hostile or malformed input must be refused early, with a clear error and without side effects."""
 
 import base64
+import gzip
+import io
 import lzma
 import os
+import tarfile
 import tracemalloc
 import zlib
 
@@ -14,7 +17,7 @@ import pytest
 
 from app import qr_multi_part
 from app.crypt_utils import CryptoUtils
-from app.qr_multi_part import DecryptionError, MultiPartQrProcessor
+from app.qr_multi_part import ArchiveError, DecryptionError, MultiPartQrProcessor
 
 
 @pytest.fixture
@@ -207,3 +210,96 @@ def test_generate_refuses_content_that_could_not_be_read_back(
     monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_SIZE", 20_000)
     with pytest.raises(ValueError, match="too large"):
         make_qr_texts(tmp_path, password, size=30_000)
+
+
+# --- tar validation ---
+
+def make_tar(*members):
+    """Each member is (name, tar type, attributes); regular files contain b"data"."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for name, member_type, attributes in members:
+            info = tarfile.TarInfo(name)
+            info.type = member_type
+            for key, value in attributes.items():
+                setattr(info, key, value)
+            if member_type == tarfile.REGTYPE:
+                info.size = 4
+                tar.addfile(info, io.BytesIO(b"data"))
+            else:
+                tar.addfile(info)
+    return buffer.getvalue()
+
+
+GOOD_FILE = ("good.txt", tarfile.REGTYPE, {})
+
+
+def assert_refused(tar_bytes, out, match=None):
+    with pytest.raises(ArchiveError, match=match):
+        MultiPartQrProcessor.extract_tar(tar_bytes, out)
+    assert not out.exists(), "nothing may be written if any part of the archive is refused"
+
+
+@pytest.mark.parametrize("member_type", [
+    tarfile.FIFOTYPE, tarfile.CHRTYPE, tarfile.BLKTYPE, tarfile.CONTTYPE, b"Z",
+])
+def test_special_files_are_refused(tmp_path, member_type):
+    tar_bytes = make_tar(GOOD_FILE, ("special", member_type, {}))
+    assert_refused(tar_bytes, tmp_path / "out", "other than files and folders")
+
+
+def test_sparse_files_are_refused(tmp_path):
+    # A few bytes in the archive that would become 1 TB on disk.
+    headers = {"GNU.sparse.size": str(2**40), "GNU.sparse.map": f"{2**40 - 4},4"}
+    tar_bytes = make_tar(GOOD_FILE, ("sparse", tarfile.REGTYPE, {"pax_headers": headers}))
+    assert_refused(tar_bytes, tmp_path / "out", "other than files and folders")
+
+
+def test_nested_compression_is_refused(tmp_path):
+    assert_refused(gzip.compress(make_tar(GOOD_FILE)), tmp_path / "out", "Invalid archive")
+
+
+def test_damaged_archives_are_refused(tmp_path):
+    tar_bytes = make_tar(GOOD_FILE, ("second.txt", tarfile.REGTYPE, {}))
+    damaged_header = bytearray(tar_bytes)
+    damaged_header[1024] ^= 0xFF  # tarfile alone would silently drop second.txt
+    out = tmp_path / "out"
+    assert_refused(bytes(damaged_header), out, "damaged")
+    assert_refused(tar_bytes[:1024 + 512 + 2], out, "Invalid archive")
+    assert_refused(tar_bytes + b"trailing", out, "damaged")
+    assert_refused(b"no tar at all", out, "Invalid archive")
+    assert_refused(b"", out, "Invalid archive")
+
+
+def test_too_many_members_are_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_MEMBERS", 2)
+    folders = [(f"d{i}", tarfile.DIRTYPE, {}) for i in range(3)]
+    assert_refused(make_tar(*folders), tmp_path / "out", "more than 2")
+
+
+def test_overlong_names_are_refused(tmp_path):
+    assert_refused(make_tar(("a/" * 3000, tarfile.REGTYPE, {})), tmp_path / "out", "too long")
+
+
+@pytest.mark.parametrize("members", [
+    [("x", tarfile.REGTYPE, {}), ("x/y", tarfile.REGTYPE, {})],
+    [("x/y", tarfile.REGTYPE, {}), ("x", tarfile.REGTYPE, {})],
+    [("x", tarfile.REGTYPE, {}), ("x", tarfile.DIRTYPE, {})],
+])
+def test_file_used_as_folder_is_refused(tmp_path, members):
+    assert_refused(make_tar(*members), tmp_path / "out", "file as a folder")
+
+
+def test_same_file_twice_keeps_the_last_one(tmp_path):
+    # Past releases generate this for two selected files with the same name.
+    MultiPartQrProcessor.extract_tar(make_tar(GOOD_FILE, GOOD_FILE), tmp_path / "out")
+    assert (tmp_path / "out" / "good.txt").read_bytes() == b"data"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_generate_refuses_special_files(tmp_path, password, no_key_derivation):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    os.mkfifo(folder / "pipe")
+    with pytest.raises(ArchiveError, match="other than files and folders"):
+        MultiPartQrProcessor.serialize_paths([str(folder)], password, 2953)

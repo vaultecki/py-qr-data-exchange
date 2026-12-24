@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from app.qr_multi_part import DecryptionError, MultiPartQrProcessor
+from app.qr_multi_part import ArchiveError, DecryptionError, MultiPartQrProcessor
 
 
 def test_single_small_file_fits_in_one_part(tmp_path, password):
@@ -135,7 +135,7 @@ def test_extract_tar_rejects_path_traversal(tmp_path):
         tar.addfile(info, io.BytesIO(payload))
 
     out_dir = tmp_path / "out"
-    with pytest.raises(tarfile.FilterError):
+    with pytest.raises(ArchiveError, match="Unsafe path"):
         MultiPartQrProcessor.extract_tar(buffer.getvalue(), str(out_dir))
 
     assert not (tmp_path / "evil.txt").exists()
