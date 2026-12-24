@@ -112,11 +112,20 @@ class MultiPartQrProcessor:
         include files from anywhere. A link that was selected itself is followed.
         """
         total_size = 0
+        total_entries = 0
         for selected in paths:
+            total_entries += 1
             files = [selected]
             if selected.is_dir():
                 files = []
                 for root, dirs, names in os.walk(selected):
+                    # Even empty files take up space in the archive.
+                    total_entries += len(dirs) + len(names)
+                    if total_entries > MAX_ARCHIVE_MEMBERS:
+                        raise ValueError(
+                            f"Content is too large: more than {MAX_ARCHIVE_MEMBERS} "
+                            f"files and folders"
+                        )
                     for name in dirs + names:
                         path = Path(root, name)
                         if path.is_symlink():

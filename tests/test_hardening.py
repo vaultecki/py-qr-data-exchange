@@ -438,3 +438,20 @@ def test_generate_refuses_too_much_content_before_reading_it(
     paths = [str(folder)] if as_folder else [str(f) for f in files]
     with pytest.raises(ValueError, match="too large"):
         MultiPartQrProcessor.serialize_paths(paths, password, 2953)
+
+
+def test_generate_counts_files_before_reading_them(tmp_path, monkeypatch, password):
+    folder = tmp_path / "folder"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "a").touch()
+    (folder / "sub" / "b").touch()
+
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_MEMBERS", 4)
+    assert len(roundtrip([folder], password, tmp_path / "out")) == 2
+
+    monkeypatch.setattr(qr_multi_part, "MAX_ARCHIVE_MEMBERS", 3)
+    monkeypatch.setattr(
+        qr_multi_part.tarfile, "open", lambda *a, **k: pytest.fail("not refused early enough")
+    )
+    with pytest.raises(ValueError, match="more than 3 files and folders"):
+        MultiPartQrProcessor.serialize_paths([str(folder)], password, 2953)
