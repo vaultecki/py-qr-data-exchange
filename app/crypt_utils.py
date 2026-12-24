@@ -1,7 +1,6 @@
 # Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
-import base64
 import logging
 
 import nacl.exceptions
@@ -20,7 +19,8 @@ class CryptoError(Exception):
 class CryptoUtils:
     # Part of the wire format: QR codes don't store these values, so changing them makes
     # every existing QR code unreadable. That's why they are spelled out instead of using
-    # PyNaCl's MODERATE constants (same values today), which could change with an update.
+    # PyNaCl's argon2i.*_MODERATE constants (same values today), which could change with an
+    # update. Don't confuse them with argon2id.*_MODERATE, which are 3 and 256 MiB.
     DEFAULT_OPSLIMIT = 6
     DEFAULT_MEMLIMIT = 128 * 1024 * 1024
 
@@ -150,38 +150,6 @@ class CryptoUtils:
             logger.exception("decrypt failed - unexpected")
             raise CryptoError(f"Decryption failed: {e}") from e
 
-    @staticmethod
-    def encode_base64(data: bytes) -> str:
-        """
-        Encodes bytes -> base64 ascii string.
-        """
-        if not isinstance(data, (bytes, bytearray)):
-            raise ValueError("data must be bytes")
-        return base64.b64encode(data).decode("ascii")
-
-    @staticmethod
-    def decode_base64(data_str: str) -> bytes:
-        """
-        Decodes base64 string -> bytes.
-        """
-        if not isinstance(data_str, str):
-            raise ValueError("data_str must be str")
-        return base64.b64decode(data_str)
-
-    @staticmethod
-    def encrypt_and_encode(data: bytes, key: bytes) -> str:
-        """
-        Combines encrypt() and base64 encoding in one call.
-        Returns ASCII-safe base64 string.
-        """
-        enc = CryptoUtils.encrypt(data, key)
-        return CryptoUtils.encode_base64(enc)
-
-    @staticmethod
-    def decode_and_decrypt(b64_str: str, key: bytes) -> bytes:
-        enc = CryptoUtils.decode_base64(b64_str)
-        return CryptoUtils.decrypt(enc, key)
-
 
 if __name__ == "__main__":
     # Quick demo (not a full test)
@@ -200,9 +168,5 @@ if __name__ == "__main__":
     enc = CryptoUtils.encrypt(data, key)
     logger.info(f"encrypted len: {len(enc)}")
 
-    b64 = CryptoUtils.encode_base64(enc)
-    logger.info(f"b64 len: {len(b64)}")
-
-    dec = CryptoUtils.decode_base64(b64)
-    plaintext = CryptoUtils.decrypt(dec, key)
+    plaintext = CryptoUtils.decrypt(enc, key)
     logger.info(f"plaintext: {plaintext.decode()}")

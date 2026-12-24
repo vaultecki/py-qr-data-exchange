@@ -65,17 +65,3 @@ def test_decrypt_with_wrong_key_raises_crypto_error(password):
 def test_encrypt_rejects_wrong_key_length():
     with pytest.raises(ValueError):
         CryptoUtils.encrypt(b"data", b"too short")
-
-
-def test_base64_roundtrip():
-    data = b"\x00\x01binary\xffdata"
-    assert CryptoUtils.decode_base64(CryptoUtils.encode_base64(data)) == data
-
-
-def test_encrypt_and_encode_decode_and_decrypt_roundtrip(password):
-    key = CryptoUtils.derive_key(password, CryptoUtils.generate_salt())
-    data = b"round trip me"
-
-    b64 = CryptoUtils.encrypt_and_encode(data, key)
-
-    assert CryptoUtils.decode_and_decrypt(b64, key) == data
