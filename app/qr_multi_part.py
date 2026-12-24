@@ -25,7 +25,7 @@ LZMA_PRESET = 9 | lzma.PRESET_EXTREME
 
 FORMAT_VERSION = 1
 # Every QR code text starts with these characters: they encode a msgpack map with two
-# entries, the key "s" and the header of the salt.
+# entries, the key "s" and the header of the salt. Must be adapted if that layout changes.
 QR_TEXT_START = re.compile("(?=gqFzxB)")
 
 # Capacity of the largest possible QR code (version 40, error correction L, byte mode).

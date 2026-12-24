@@ -20,7 +20,8 @@ class CryptoError(Exception):
 class CryptoUtils:
     # Part of the wire format: QR codes don't store these values, so changing them makes
     # every existing QR code unreadable. That's why they are spelled out instead of using
-    # PyNaCl's MODERATE constants (same values today), which could change with an update.
+    # PyNaCl's argon2i.*_MODERATE constants (same values today), which could change with an
+    # update. Don't confuse them with argon2id.*_MODERATE, which are 3 and 256 MiB.
     DEFAULT_OPSLIMIT = 6
     DEFAULT_MEMLIMIT = 128 * 1024 * 1024
 
