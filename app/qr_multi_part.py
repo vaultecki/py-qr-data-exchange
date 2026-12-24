@@ -237,7 +237,7 @@ class MultiPartQrProcessor:
                 f"QR code text is too long: {len(text)} characters, "
                 f"maximum is {MAX_QR_TEXT_LENGTH}"
             )
-        return base64.b64decode(text)
+        return base64.b64decode(text, validate=True)
 
     @staticmethod
     def _unpack_map(packed: bytes, expected_keys: set[str]) -> dict:

@@ -125,6 +125,8 @@ def test_valid_inner_data_is_accepted(password):
     {**VALID_INNER, "x": 1},
     {**VALID_INNER, "v": 2},
     {**VALID_INNER, "v": True},
+    {**VALID_INNER, "p": True},
+    {**VALID_INNER, "t": True},
     {**VALID_INNER, "p": 0},
     {**VALID_INNER, "p": -1},
     {**VALID_INNER, "p": 2},
@@ -398,3 +400,17 @@ def test_existing_symlink_in_output_folder_is_not_followed_outside(tmp_path):
         MultiPartQrProcessor.extract_tar(tar_bytes, out)
     assert not list(outside.iterdir())
     assert not (out / "good.txt").exists()
+
+
+# --- strict input checks ---
+
+@pytest.mark.parametrize("character", ["#", "!", "-", "_", "\0", "ä"])
+def test_invalid_base64_characters_are_refused(tmp_path, password, monkeypatch, character):
+    text = make_qr_texts(tmp_path, password)[0]
+    monkeypatch.setattr(
+        CryptoUtils, "derive_key", lambda *a, **k: pytest.fail("not refused early enough")
+    )
+    for damaged in (character + text, text[:50] + character + text[50:], text + character):
+        assert MultiPartQrProcessor.is_valid_qr_part(damaged) is False
+        with pytest.raises(DecryptionError, match="Not a valid QR code text"):
+            MultiPartQrProcessor.decrypt_part(damaged, password)
