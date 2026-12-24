@@ -3,8 +3,8 @@
 
 import logging
 import threading
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, List, Tuple
 
 from PIL import Image
 
@@ -23,19 +23,21 @@ class QrExchangeController:
     def __init__(self, max_qr_bytes: int = 2953):
         self.max_qr_bytes = max_qr_bytes
 
-    def generate_qr_async(self, paths: List[str], password: str,
-                          on_success: Callable[[List[Image.Image], List[str]], None],
-                          on_error: Callable[[Exception], None]):
+    def generate_qr_async(self, paths: list[str], password: str,
+                          on_success: Callable[[list[Image.Image], list[str]], None],
+                          on_error: Callable[[Exception], None],
+                          confirm_many_parts: Callable[[int], bool] | None = None):
         """
         Starts a worker thread that packs the given files/directories and generates QR code(s).
 
         on_success receives (images, texts) -- always lists.
+        confirm_many_parts is called on the worker thread, which waits for its result.
         """
 
         def worker():
             try:
                 images, texts = service.generate_qr_from_paths(
-                    paths, password, self.max_qr_bytes
+                    paths, password, self.max_qr_bytes, confirm_many_parts
                 )
                 logger.info(f"QR generation complete. {len(images)} QR code(s)")
                 on_success(images, texts)
@@ -46,7 +48,7 @@ class QrExchangeController:
         threading.Thread(target=worker, daemon=True).start()
 
     @staticmethod
-    def decrypt_qr_data(qr_texts: List[str], password: str, output_dir: str) -> List[Path]:
+    def decrypt_qr_data(qr_texts: list[str], password: str, output_dir: str) -> list[Path]:
         """
         Pure business logic: no thread needed, called from UI thread.
 
@@ -68,7 +70,7 @@ class QrExchangeController:
         return service.is_valid_qr_part(qr_text)
 
     @staticmethod
-    def get_part_info(qr_text: str, password: str) -> Tuple[int, int]:
+    def get_part_info(qr_text: str, password: str) -> tuple[int, int]:
         """
         Decrypts a single QR part just enough to learn its part number and
         total-part count. Requires the correct password (this info is encrypted).

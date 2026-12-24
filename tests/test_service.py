@@ -1,7 +1,12 @@
 # Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
+import random
+import sys
+
 import pytest
+import qrcode
 from helpers import qr_reader_available
 from PIL import Image
 
@@ -65,3 +70,16 @@ def test_read_qr_from_image_without_qr_raises(tmp_path):
 
     with pytest.raises(service.QRCodeNotFoundError):
         service.read_qr_from_image(str(path))
+
+
+@pytest.mark.parametrize("size", [150, 700, 1300, 2000])
+def test_opencv_reads_dense_qr_codes(tmp_path, monkeypatch, size):
+    # OpenCV's classic detector misses most of the larger ones.
+    pytest.importorskip("cv2")
+    monkeypatch.setitem(sys.modules, "qreader", None)  # makes the import fail
+    rng = random.Random(size)
+    path = tmp_path / "qr.png"
+    for _ in range(5):
+        text = base64.b64encode(rng.randbytes(size)).decode()
+        qrcode.make(text, error_correction=1).save(path)
+        assert service.read_qr_from_image(str(path)) == text

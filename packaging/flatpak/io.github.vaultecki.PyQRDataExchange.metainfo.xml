@@ -9,8 +9,8 @@
     <p>
       PyQRDataExchange bundles one or more files into a tar archive, compresses
       it with LZMA, encrypts it with a password, and encodes the result as one
-      or more QR codes for air-gapped, screen-to-camera data transfer. It can
-      also read those QR codes back and restore the original files.
+      or more QR codes. It can also read images of those QR codes and restore
+      the original files.
     </p>
   </description>
   <launchable type="desktop-id">io.github.vaultecki.PyQRDataExchange.desktop</launchable>
@@ -21,6 +21,7 @@
     <name>ecki</name>
   </developer>
   <releases>
+    <release version="0.4.0" date="2026-12-24"/>
     <release version="0.3.1" date="2026-07-19"/>
   </releases>
 </component>

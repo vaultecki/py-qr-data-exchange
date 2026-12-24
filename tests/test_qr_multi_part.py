@@ -1,15 +1,24 @@
 # Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
 import io
 import os
 import random
 import tarfile
 from pathlib import Path
 
+import msgpack
 import pytest
 
-from app.qr_multi_part import DecryptionError, MultiPartQrProcessor
+from app import qr_multi_part
+from app.crypt_utils import CryptoUtils
+from app.qr_multi_part import (
+    ArchiveError,
+    DecryptionError,
+    GenerationCancelled,
+    MultiPartQrProcessor,
+)
 
 
 def test_single_small_file_fits_in_one_part(tmp_path, password):
@@ -135,9 +144,91 @@ def test_extract_tar_rejects_path_traversal(tmp_path):
         tar.addfile(info, io.BytesIO(payload))
 
     out_dir = tmp_path / "out"
-    # ValueError on Python < 3.12 (manual check); tarfile.FilterError (3.12+ data filter) otherwise.
-    expected_errors = (ValueError, getattr(tarfile, "FilterError", ValueError))
-    with pytest.raises(expected_errors):
+    with pytest.raises(ArchiveError, match="Unsafe path"):
         MultiPartQrProcessor.extract_tar(buffer.getvalue(), str(out_dir))
 
     assert not (tmp_path / "evil.txt").exists()
+
+
+def make_file(path, content):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(content)
+    return str(path)
+
+
+def test_different_files_with_the_same_name_are_refused(tmp_path, password):
+    paths = [make_file(tmp_path / "x" / "a.txt", "1"), make_file(tmp_path / "y" / "a.txt", "2")]
+    with pytest.raises(ValueError, match="same name.*a.txt"):
+        MultiPartQrProcessor.serialize_paths(paths, password, max_qr_bytes=2953)
+
+
+def test_folders_with_the_same_name_are_only_refused_if_files_collide(tmp_path, password):
+    (tmp_path / "x").mkdir()
+    (tmp_path / "y").mkdir()
+    make_file(tmp_path / "x" / "docs" / "a.txt", "1")
+    make_file(tmp_path / "y" / "docs" / "b.txt", "2")
+    paths = [str(tmp_path / "x" / "docs"), str(tmp_path / "y" / "docs")]
+
+    texts = MultiPartQrProcessor.serialize_paths(paths, password, max_qr_bytes=2953)
+    tar_bytes = MultiPartQrProcessor.deserialize_to_bytes(texts, password)
+    extracted = MultiPartQrProcessor.extract_tar(tar_bytes, tmp_path / "out")
+    assert sorted(p.name for p in extracted) == ["a.txt", "b.txt"]
+
+    make_file(tmp_path / "y" / "docs" / "a.txt", "3")
+    with pytest.raises(ValueError, match="same name.*docs/a.txt"):
+        MultiPartQrProcessor.serialize_paths(paths, password, max_qr_bytes=2953)
+
+
+def test_selecting_the_same_path_twice_adds_it_once(tmp_path, password):
+    path = make_file(tmp_path / "x" / "a.txt", "1")
+    texts = MultiPartQrProcessor.serialize_paths([path, path], password, max_qr_bytes=2953)
+    tar_bytes = MultiPartQrProcessor.deserialize_to_bytes(texts, password)
+    assert len(MultiPartQrProcessor.extract_tar(tar_bytes, tmp_path / "out")) == 1
+
+
+def test_current_directory_is_packed_without_its_own_name(tmp_path, monkeypatch, password):
+    make_file(tmp_path / "x" / "a.txt", "1")
+    monkeypatch.chdir(tmp_path / "x")
+    texts = MultiPartQrProcessor.serialize_paths(["."], password, max_qr_bytes=2953)
+    tar_bytes = MultiPartQrProcessor.deserialize_to_bytes(texts, password)
+    out = tmp_path / "out"
+    assert MultiPartQrProcessor.extract_tar(tar_bytes, out) == [out / "a.txt"]
+
+
+@pytest.mark.parametrize("max_qr_bytes", [*range(150, 170), *range(440, 475), *range(2940, 2954)])
+def test_parts_use_the_available_space_without_exceeding_it(max_qr_bytes, password):
+    # The ranges cover the sizes at which msgpack switches to longer headers.
+    chunk = os.urandom(MultiPartQrProcessor._max_chunk_size(max_qr_bytes))
+    inner = msgpack.packb({"v": 1, "p": 10_000, "t": 10_000, "d": chunk})
+    key = CryptoUtils.derive_key(password, bytes(16))
+    outer = msgpack.packb({"s": bytes(16), "e": CryptoUtils.encrypt(inner, key)})
+    length = len(base64.b64encode(outer))
+    assert max_qr_bytes - 8 < length <= max_qr_bytes
+
+
+def test_too_small_max_size_is_refused():
+    for max_qr_bytes in (-1, 0, 100):
+        with pytest.raises(ValueError, match="too small"):
+            MultiPartQrProcessor._max_chunk_size(max_qr_bytes)
+
+
+def test_many_parts_need_confirmation(tmp_path, password, monkeypatch):
+    monkeypatch.setattr(qr_multi_part, "MANY_PARTS", 3)
+    f = tmp_path / "large.bin"
+    f.write_bytes(os.urandom(1_500))
+    asked = []
+
+    def answer(result):
+        return lambda total_parts: asked.append(total_parts) or result
+
+    def generate(max_qr_bytes, callback):
+        return MultiPartQrProcessor.serialize_paths([str(f)], password, max_qr_bytes, callback)
+
+    texts = generate(800, answer(True))
+    assert asked == [len(texts)]
+    with pytest.raises(GenerationCancelled):
+        generate(800, answer(False))
+
+    asked.clear()
+    assert len(generate(2953, answer(False))) < 3
+    assert asked == []

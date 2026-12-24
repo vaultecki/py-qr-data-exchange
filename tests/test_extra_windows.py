@@ -191,3 +191,20 @@ def test_add_qr_image_reads_txt_files_via_file_dialog(tk_root, tmp_path, monkeyp
     assert str(rw.decrypt_button.cget("state")) == "normal"
 
     rw.destroy()
+
+
+@pytest.mark.parametrize("separator", ["", "\n", " \n\n"])
+@pytest.mark.parametrize("max_qr_bytes", [800, 801, 806, 2953])
+def test_read_tab_splits_multiple_pasted_texts(
+    tk_root, tmp_path, password, separator, max_qr_bytes
+):
+    # Different sizes, because the base64 padding at the end of a part depends on them.
+    texts = _multi_part_texts(tmp_path, password, size=5000, max_qr_bytes=max_qr_bytes)
+    tab = extra_windows.ReadTab(tk_root)
+    tab.password_var.set(password)
+    tab.text_field.insert(0, separator.join(texts))
+    tab.click_add_text()
+
+    assert pump_until(tk_root, lambda: str(tab.add_text_button["state"]) == "normal")
+    assert len(tab.parts_by_number) == len(texts)
+    assert str(tab.decrypt_button["state"]) == "normal"

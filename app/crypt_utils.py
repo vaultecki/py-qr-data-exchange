@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
-import contextlib
 import logging
-from typing import Optional
 
 import nacl.exceptions
 import nacl.pwhash
@@ -20,9 +18,11 @@ class CryptoError(Exception):
 
 
 class CryptoUtils:
-    # Default security parameters (sane defaults)
-    DEFAULT_OPSLIMIT = nacl.pwhash.argon2i.OPSLIMIT_MODERATE
-    DEFAULT_MEMLIMIT = nacl.pwhash.argon2i.MEMLIMIT_MODERATE
+    # Part of the wire format: QR codes don't store these values, so changing them makes
+    # every existing QR code unreadable. That's why they are spelled out instead of using
+    # PyNaCl's MODERATE constants (same values today), which could change with an update.
+    DEFAULT_OPSLIMIT = 6
+    DEFAULT_MEMLIMIT = 128 * 1024 * 1024
 
     @staticmethod
     def generate_salt() -> bytes:
@@ -43,8 +43,8 @@ class CryptoUtils:
 
     @staticmethod
     def derive_key(password: str, salt: bytes,
-                   opslimit: Optional[int] = None,
-                   memlimit: Optional[int] = None) -> bytes:
+                   opslimit: int | None = None,
+                   memlimit: int | None = None) -> bytes:
         """
         Derives a symmetric key from a password and salt.
 
@@ -86,17 +86,6 @@ class CryptoUtils:
         except Exception as e:
             logger.exception("derive_key failed")
             raise CryptoError(f"Key derivation failed: {e}") from e
-        finally:
-            # attempt to reduce lifetime of sensitive data
-            try:
-                # overwrite if mutable
-                if isinstance(password_bytes, bytearray):
-                    for i in range(len(password_bytes)):
-                        password_bytes[i] = 0
-            except Exception:
-                pass
-            with contextlib.suppress(Exception):
-                del password_bytes
 
     @staticmethod
     def encrypt(data: bytes, key: bytes) -> bytes:

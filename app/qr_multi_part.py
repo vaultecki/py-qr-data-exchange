@@ -6,14 +6,15 @@ import io
 import logging
 import lzma
 import math
+import os
+import re
 import tarfile
-from pathlib import Path
-from typing import List, Sequence, Union
+from collections import Counter
+from collections.abc import Callable, Sequence
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import msgpack
-import nacl.exceptions
 import nacl.secret
-import nacl.utils
 
 from app import crypt_utils
 
@@ -22,9 +23,42 @@ logger = logging.getLogger(__name__)
 # Aggressive preset for best compression ratio (this is done once per generation, not per part).
 LZMA_PRESET = 9 | lzma.PRESET_EXTREME
 
+FORMAT_VERSION = 1
+# Every QR code text starts with these characters: they encode a msgpack map with two
+# entries, the key "s" and the header of the salt.
+QR_TEXT_START = re.compile("(?=gqFzxB)")
+
+# Capacity of the largest possible QR code (version 40, error correction L, byte mode).
+MAX_QR_TEXT_LENGTH = 2953
+# Every part costs a full Argon2i run, so this is already close to an hour of key derivation.
+MAX_TOTAL_PARTS = 10_000
+# From this many parts on, the user is warned before the key derivation starts.
+MANY_PARTS = 50
+SECONDS_PER_PART = 0.3  # rough estimate for a typical PC
+# LZMA can expand a single QR code to more than 10 MB, so a handful could fill up the memory.
+MAX_ARCHIVE_SIZE = 256 * 1024 * 1024
+# Decoding our own preset needs about 65 MB; the stream itself could demand up to 4 GB.
+LZMA_MEMORY_LIMIT = 128 * 1024 * 1024
+MAX_ARCHIVE_MEMBERS = 100_000
+MAX_MEMBER_NAME_LENGTH = 4096
+
+DECOMPRESSION_ERROR = (
+    "Decompression failed. Parts may be corrupted or come from different encryption runs."
+)
+
 
 class DecryptionError(Exception):
     """Raised when a part cannot be decrypted (wrong password or corrupted data)."""
+    pass
+
+
+class GenerationCancelled(Exception):
+    """Raised when the user decided against generating a large number of QR codes."""
+    pass
+
+
+class ArchiveError(ValueError):
+    """Raised when the tar archive is malformed or contains something unsafe."""
     pass
 
 
@@ -40,54 +74,84 @@ class MultiPartQrProcessor:
     where t == 1 -- there's no separate "single-part" format anymore.
     """
 
-    @staticmethod
-    def _build_tar(paths: Sequence[str]) -> bytes:
+    @classmethod
+    def _build_tar(cls, paths: Sequence[str]) -> bytes:
         """Bundles the given files/directories into an in-memory tar archive."""
         buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w") as tar:
-            for path in paths:
-                p = Path(path)
+        # dereference stores hard links as regular files, since links are refused when reading.
+        with tarfile.open(fileobj=buffer, mode="w", dereference=True) as tar:
+            # Selecting the very same path twice is harmless, so it's just added once.
+            for p in {Path(path).absolute(): Path(path) for path in paths}.values():
+                cls._refuse_symlinks(p)
                 tar.add(str(p), arcname=p.name)
-        return buffer.getvalue()
+        tar_bytes = buffer.getvalue()
+
+        # Refuse now what would be refused when reading, instead of after the QR codes are printed.
+        with cls._open_tar(tar_bytes) as tar:
+            members = cls._checked_members(tar, tar_bytes)
+
+        # Only checked here and not when reading, since past releases generated such archives.
+        names = Counter(member.name for member in members if member.isreg())
+        duplicates = [name for name, count in names.items() if count > 1]
+        if duplicates:
+            raise ValueError(
+                "Several selected files have the same name and would overwrite each other: "
+                + ", ".join(duplicates[:5])
+                + (f" and {len(duplicates) - 5} more" if len(duplicates) > 5 else "")
+            )
+        return tar_bytes
+
+    @staticmethod
+    def _refuse_symlinks(folder: Path) -> None:
+        """
+        Refuses symlinks inside a folder, because following them could silently
+        include files from anywhere. A link that was selected itself is followed.
+        """
+        for root, dirs, files in os.walk(folder):
+            for name in dirs + files:
+                path = Path(root, name)
+                if path.is_symlink():
+                    raise ValueError(f"Folder contains a symbolic link: {path}")
 
     @staticmethod
     def _max_chunk_size(max_qr_bytes: int) -> int:
-        """
-        Computes how many raw (compressed) bytes fit into a single QR code's
-        'd' field, accounting for msgpack + NaCl + base64 overhead.
+        """Computes how many compressed bytes fit into the 'd' field of a single QR code."""
+        # base64 encodes 3 bytes as 4 characters and pads incomplete groups.
+        capacity = min(max_qr_bytes, MAX_QR_TEXT_LENGTH) // 4 * 3
 
-        Uses a throwaway key only to measure ciphertext size (SecretBox
-        overhead only depends on key length, not its value) -- no Argon2i
-        needed just for this estimate.
-        """
-        dummy_key = nacl.utils.random(nacl.secret.SecretBox.KEY_SIZE)
-        dummy_salt = crypt_utils.CryptoUtils.generate_salt()
-        # Worst-case placeholder p/t so msgpack's int encoding overhead isn't underestimated.
-        placeholder_inner = msgpack.packb({"v": 1, "p": 999_999_999, "t": 999_999_999, "d": b""})
-        dummy_encrypted = crypt_utils.CryptoUtils.encrypt(data=placeholder_inner, key=dummy_key)
-        dummy_outer = msgpack.packb({"s": dummy_salt, "e": dummy_encrypted})
-        overhead_b64_len = len(base64.b64encode(dummy_outer))
+        # Everything around the chunk has a fixed size, apart from a few header bytes that
+        # depend on the values. Measuring with the largest possible ones is always enough.
+        chunk = bytes(max(capacity, 0))
+        inner = msgpack.packb(
+            {"v": FORMAT_VERSION, "p": MAX_TOTAL_PARTS, "t": MAX_TOTAL_PARTS, "d": chunk}
+        )
+        encrypted = bytes(
+            nacl.secret.SecretBox.NONCE_SIZE + len(inner) + nacl.secret.SecretBox.MACBYTES
+        )
+        outer = msgpack.packb({"s": crypt_utils.CryptoUtils.generate_salt(), "e": encrypted})
 
-        budget = max_qr_bytes - overhead_b64_len
-        if budget <= 0:
-            raise ValueError(f"max_qr_bytes={max_qr_bytes} is too small to fit even an empty part")
-
-        # base64 expands raw bytes ~4/3; leave a safety margin rather than
-        # solving the exact byte boundary.
-        max_chunk = math.floor(budget * 0.70)
+        max_chunk = capacity - (len(outer) - len(chunk))
         if max_chunk <= 0:
             raise ValueError(f"max_qr_bytes={max_qr_bytes} is too small to fit any data")
         return max_chunk
 
     @classmethod
-    def serialize_paths(cls, paths: Sequence[str], password: str, max_qr_bytes: int) -> List[str]:
+    def serialize_paths(
+        cls,
+        paths: Sequence[str],
+        password: str,
+        max_qr_bytes: int,
+        confirm_many_parts: Callable[[int], bool] | None = None,
+    ) -> list[str]:
         """
         Packs the given files/directories into one or more QR code strings.
 
         Args:
             paths: Files and/or directories to bundle.
             password: Password for encryption.
-            max_qr_bytes: Maximum size (base64 chars) per QR code.
+            max_qr_bytes: Maximum size (base64 chars) per QR code, at most MAX_QR_TEXT_LENGTH.
+            confirm_many_parts: Called with the number of parts if there are at least
+                MANY_PARTS, before the slow key derivation. Returning False cancels.
 
         Returns:
             List of QR code strings (length 1 if everything fits in one QR code).
@@ -96,6 +160,10 @@ class MultiPartQrProcessor:
             raise ValueError("No input paths provided")
 
         tar_bytes = cls._build_tar(paths)
+        if len(tar_bytes) > MAX_ARCHIVE_SIZE:
+            raise ValueError(
+                f"Content is too large: {len(tar_bytes)} bytes, maximum is {MAX_ARCHIVE_SIZE}"
+            )
         compressed = lzma.compress(tar_bytes, preset=LZMA_PRESET)
         logger.info(
             f"Packed {len(paths)} path(s): "
@@ -104,13 +172,28 @@ class MultiPartQrProcessor:
 
         max_chunk = cls._max_chunk_size(max_qr_bytes)
         total_parts = max(1, math.ceil(len(compressed) / max_chunk))
+        if total_parts > MAX_TOTAL_PARTS:
+            raise ValueError(
+                f"Content is too large: it would need {total_parts} QR codes, "
+                f"maximum is {MAX_TOTAL_PARTS}"
+            )
 
+        if (
+            total_parts >= MANY_PARTS
+            and confirm_many_parts is not None
+            and not confirm_many_parts(total_parts)
+        ):
+            raise GenerationCancelled("Cancelled")
+
+        size_limit = min(max_qr_bytes, MAX_QR_TEXT_LENGTH)
         qr_strings = []
         for i in range(total_parts):
             chunk = compressed[i * max_chunk:(i + 1) * max_chunk]
             part_number = i + 1
 
-            inner = msgpack.packb({"v": 1, "p": part_number, "t": total_parts, "d": chunk})
+            inner = msgpack.packb(
+                {"v": FORMAT_VERSION, "p": part_number, "t": total_parts, "d": chunk}
+            )
 
             salt = crypt_utils.CryptoUtils.generate_salt()
             key = crypt_utils.CryptoUtils.derive_key(password=password, salt=salt)
@@ -118,10 +201,10 @@ class MultiPartQrProcessor:
             outer = msgpack.packb({"s": salt, "e": encrypted})
 
             qr_string = base64.b64encode(outer).decode("ascii")
-            if len(qr_string) > max_qr_bytes:
+            if len(qr_string) > size_limit:
                 raise ValueError(
                     f"Part {part_number} is too large at {len(qr_string)} bytes. "
-                    f"Maximum size: {max_qr_bytes} bytes"
+                    f"Maximum size: {size_limit} bytes"
                 )
 
             qr_strings.append(qr_string)
@@ -131,30 +214,105 @@ class MultiPartQrProcessor:
         return qr_strings
 
     @staticmethod
-    def is_valid_qr_part(qr_string: str) -> bool:
+    def describe_many_parts(total_parts: int) -> str:
+        minutes = total_parts * SECONDS_PER_PART / 60
+        duration = "less than a minute" if minutes < 1 else f"about {minutes:.0f} minute(s)"
+        return (
+            f"This needs {total_parts} QR codes. Generating them takes {duration}, "
+            f"and all of them are needed to restore the files."
+        )
+
+    @staticmethod
+    def split_texts(text: str) -> list[str]:
+        """Splits several QR code texts that were joined with or without whitespace."""
+        return [part for part in QR_TEXT_START.split("".join(text.split())) if part]
+
+    @staticmethod
+    def _decode_base64(qr_string: str) -> bytes:
+        """Decodes a QR code's text, refusing anything that cannot have come from a QR code."""
+        # Pasted texts may contain line breaks, which don't count towards the limit.
+        text = "".join(qr_string.split())
+        if len(text) > MAX_QR_TEXT_LENGTH:
+            raise ValueError(
+                f"QR code text is too long: {len(text)} characters, "
+                f"maximum is {MAX_QR_TEXT_LENGTH}"
+            )
+        return base64.b64decode(text)
+
+    @staticmethod
+    def _unpack_map(packed: bytes, expected_keys: set[str]) -> dict:
+        """Unpacks a flat msgpack map that must have exactly the expected keys."""
+        try:
+            data = msgpack.unpackb(
+                packed, max_map_len=len(expected_keys), max_array_len=0, max_ext_len=0
+            )
+        except (msgpack.exceptions.UnpackException, ValueError, TypeError) as e:
+            raise ValueError("invalid msgpack data") from e
+
+        if not isinstance(data, dict) or set(data) != expected_keys:
+            raise ValueError("unexpected data structure")
+        return data
+
+    @classmethod
+    def _unpack_outer(cls, qr_string: str) -> tuple[bytes, bytes]:
+        """Returns the validated (salt, encrypted) fields that are visible without the password."""
+        outer = cls._unpack_map(cls._decode_base64(qr_string), {"s", "e"})
+        salt, encrypted = outer["s"], outer["e"]
+
+        crypt_utils.CryptoUtils.validate_salt(salt)
+        min_length = nacl.secret.SecretBox.NONCE_SIZE + nacl.secret.SecretBox.MACBYTES
+        if not isinstance(encrypted, bytes) or len(encrypted) <= min_length:
+            raise ValueError("invalid encrypted data")
+        return salt, encrypted
+
+    @classmethod
+    def _unpack_inner(cls, packed: bytes) -> dict:
+        """Returns the validated {'v', 'p', 't', 'd'} dict of a decrypted part."""
+        inner = cls._unpack_map(packed, {"v", "p", "t", "d"})
+        version, part_number, total_parts = inner["v"], inner["p"], inner["t"]
+
+        # type() instead of isinstance(), because bool is a subclass of int.
+        if any(type(value) is not int for value in (version, part_number, total_parts)):
+            raise ValueError("version and part numbers must be integers")
+        if version != FORMAT_VERSION:
+            raise ValueError(f"unsupported format version {version}")
+        if not 1 <= part_number <= total_parts <= MAX_TOTAL_PARTS:
+            raise ValueError(f"invalid part number {part_number} of {total_parts}")
+        if not isinstance(inner["d"], bytes) or not inner["d"]:
+            raise ValueError("invalid chunk data")
+        return inner
+
+    @classmethod
+    def is_valid_qr_part(cls, qr_string: str) -> bool:
         """Structural check only (no password needed): does this look like one of our QR codes?"""
         try:
-            outer = msgpack.unpackb(base64.b64decode(qr_string))
-            return isinstance(outer, dict) and "s" in outer and "e" in outer
+            cls._unpack_outer(qr_string)
+            return True
         except Exception:
             return False
 
-    @staticmethod
-    def decrypt_part(qr_string: str, password: str) -> dict:
+    @classmethod
+    def decrypt_part(cls, qr_string: str, password: str) -> dict:
         """
-        Decrypts a single QR code string on its own, returning its inner
-        {'v', 'p', 't', 'd'} dict. Useful to learn a part's number/total-part
+        Decrypts a single QR code string on its own, returning its validated
+        inner {'v', 'p', 't', 'd'} dict. Useful to learn a part's number/total-part
         count (or just to validate a password) without needing every part.
         """
         try:
-            outer = msgpack.unpackb(base64.b64decode(qr_string))
-            salt = outer["s"]
+            salt, encrypted = cls._unpack_outer(qr_string)
+        except ValueError as e:
+            raise DecryptionError(f"Not a valid QR code text: {e}") from e
+
+        try:
             key = crypt_utils.CryptoUtils.derive_key(password=password, salt=salt)
-            inner_bytes = crypt_utils.CryptoUtils.decrypt(encrypted_data=outer["e"], key=key)
-            return msgpack.unpackb(inner_bytes)
-        except (msgpack.exceptions.UnpackException, KeyError, TypeError,
-                nacl.exceptions.CryptoError, crypt_utils.CryptoError, ValueError) as e:
+            inner_bytes = crypt_utils.CryptoUtils.decrypt(encrypted_data=encrypted, key=key)
+        except (crypt_utils.CryptoError, ValueError) as e:
             raise DecryptionError("Decryption failed. Wrong password or corrupted data.") from e
+
+        try:
+            return cls._unpack_inner(inner_bytes)
+        except ValueError as e:
+            raise DecryptionError(f"Malformed part data: {e}") from e
 
     @classmethod
     def deserialize_to_bytes(cls, qr_texts: Sequence[str], password: str) -> bytes:
@@ -170,45 +328,123 @@ class MultiPartQrProcessor:
         """
         if not qr_texts:
             raise ValueError("No QR codes provided")
+        # Checked up front, before spending an Argon2i run on every one of them.
+        if len(qr_texts) > MAX_TOTAL_PARTS:
+            raise ValueError(f"Too many QR codes: {len(qr_texts)}, maximum is {MAX_TOTAL_PARTS}")
 
-        parts = []
-        for qr_text in qr_texts:
-            inner = cls.decrypt_part(qr_text, password)
-            try:
-                parts.append({
-                    "part_number": inner["p"],
-                    "total_parts": inner["t"],
-                    "data": inner["d"],
-                })
-            except KeyError as e:
-                raise DecryptionError(f"Malformed part data: missing {e}") from e
+        parts = [cls.decrypt_part(qr_text, password) for qr_text in qr_texts]
 
-        total_parts = parts[0]["total_parts"]
+        total_parts = parts[0]["t"]
         for part in parts:
-            if part["total_parts"] != total_parts:
+            if part["t"] != total_parts:
                 raise ValueError("Inconsistent total_parts across parts")
 
-        part_numbers = {part["part_number"] for part in parts}
+        part_numbers = {part["p"] for part in parts}
         expected_parts = set(range(1, total_parts + 1))
         if part_numbers != expected_parts:
             missing = sorted(expected_parts - part_numbers)
             raise ValueError(f"Missing parts: {missing}")
+        if len(parts) != total_parts:
+            raise ValueError("Some parts were given more than once")
 
-        parts.sort(key=lambda part: part["part_number"])
-        compressed = b"".join(part["data"] for part in parts)
+        parts.sort(key=lambda part: part["p"])
+        compressed = b"".join(part["d"] for part in parts)
 
         logger.info(f"Assembled {total_parts} part(s)")
 
-        try:
-            return lzma.decompress(compressed)
-        except lzma.LZMAError as e:
-            raise DecryptionError(
-                "Decompression failed. Parts may be corrupted "
-                "or come from different encryption runs."
-            ) from e
+        return cls._decompress(compressed)
 
     @staticmethod
-    def extract_tar(tar_bytes: bytes, output_dir: Union[str, Path]) -> List[Path]:
+    def _decompress(compressed: bytes) -> bytes:
+        """Decompresses exactly one complete xz stream, within the size and memory limits."""
+        try:
+            decompressor = lzma.LZMADecompressor(
+                format=lzma.FORMAT_XZ, memlimit=LZMA_MEMORY_LIMIT
+            )
+            # One byte more than allowed, to tell "exactly at the limit" from "too large".
+            data = decompressor.decompress(compressed, max_length=MAX_ARCHIVE_SIZE + 1)
+        except lzma.LZMAError as e:
+            raise DecryptionError(DECOMPRESSION_ERROR) from e
+
+        if len(data) > MAX_ARCHIVE_SIZE:
+            raise DecryptionError(
+                f"Decompressed content is larger than the maximum of {MAX_ARCHIVE_SIZE} bytes"
+            )
+        if not decompressor.eof or decompressor.unused_data:
+            raise DecryptionError(DECOMPRESSION_ERROR)
+        return data
+
+    @staticmethod
+    def _open_tar(tar_bytes: bytes) -> tarfile.TarFile:
+        try:
+            # "r:" instead of "r": the latter would also transparently decompress
+            # gzip/bz2/xz data, bypassing the size limit.
+            return tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:")
+        except tarfile.TarError as e:
+            raise ArchiveError(f"Invalid archive: {e}") from e
+
+    @classmethod
+    def _checked_members(cls, tar: tarfile.TarFile, tar_bytes: bytes) -> list[tarfile.TarInfo]:
+        """Reads all members of the archive, refusing it as a whole if any of them is invalid."""
+        members: list[tarfile.TarInfo] = []
+        end = 0
+        try:
+            for member in tar:
+                if len(members) >= MAX_ARCHIVE_MEMBERS:
+                    raise ArchiveError(
+                        f"Archive contains more than {MAX_ARCHIVE_MEMBERS} files and folders"
+                    )
+                cls._check_member(member)
+                members.append(member)
+                size = member.size if member.isreg() else 0
+                end = member.offset_data + math.ceil(size / tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+        except ArchiveError:
+            raise
+        except (tarfile.TarError, ValueError, OverflowError, RecursionError) as e:
+            raise ArchiveError(f"Invalid archive: {e}") from e
+
+        # tarfile silently stops at a damaged header, which would drop the remaining files.
+        if end > len(tar_bytes) or tar_bytes.count(0, end) != len(tar_bytes) - end:
+            raise ArchiveError("Invalid archive: damaged or truncated")
+
+        # The same file may legitimately occur twice (the last one wins), but a path
+        # can't be a file and a folder at once.
+        files = {PurePosixPath(member.name) for member in members if member.isreg()}
+        for member in members:
+            path = PurePosixPath(member.name)
+            if (member.isdir() and path in files) or not files.isdisjoint(path.parents):
+                raise ArchiveError(f"Archive uses a file as a folder: {member.name!r}")
+        return members
+
+    @staticmethod
+    def _is_safe_name(name: str, path_type: type[PurePath] = PurePath) -> bool:
+        """
+        Whether a name stays inside the output folder, by the rules of the current system:
+        a backslash or colon is harmless on Linux, but not on Windows.
+        """
+        path = path_type(name)
+        if path.anchor or ".." in path.parts or "\0" in name:
+            return False
+        # On Windows, "file.txt:stream" would write to a hidden alternate data stream.
+        return not (isinstance(path, PureWindowsPath) and ":" in name)
+
+    @classmethod
+    def _check_member(cls, member: tarfile.TarInfo) -> None:
+        name = member.name
+        if len(name) > MAX_MEMBER_NAME_LENGTH:
+            raise ArchiveError(f"Name in archive is too long: {name[:50]!r}...")
+        if not cls._is_safe_name(name):
+            raise ArchiveError(f"Unsafe path in archive: {name!r}")
+        if member.size < 0:
+            raise ArchiveError(f"Invalid size in archive: {name!r}")
+        if member.issym() or member.islnk():
+            raise ArchiveError(f"Archive contains a link: {name!r}")
+        is_regular = member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.issparse()
+        if not (is_regular or member.isdir()):
+            raise ArchiveError(f"Archive contains something other than files and folders: {name!r}")
+
+    @classmethod
+    def extract_tar(cls, tar_bytes: bytes, output_dir: str | Path) -> list[Path]:
         """
         Safely extracts a tar archive into output_dir.
 
@@ -216,20 +452,20 @@ class MultiPartQrProcessor:
             List of extracted file paths (directories are created but not listed).
         """
         output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
         extracted = []
-        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r") as tar:
-            members = tar.getmembers()
-            if hasattr(tarfile, "data_filter"):
-                # Python 3.12+: sandboxes extraction against path traversal, device files, etc.
-                tar.extractall(output_dir, filter="data")
-            else:
-                base = output_dir.resolve()
-                for member in members:
-                    member_path = (base / member.name).resolve()
-                    if member_path != base and base not in member_path.parents:
-                        raise ValueError(f"Unsafe path in archive: {member.name}")
-                tar.extractall(output_dir)
+        with cls._open_tar(tar_bytes) as tar:
+            # Everything is checked before the first write, so a refused archive leaves no traces.
+            members = cls._checked_members(tar, tar_bytes)
+            for member in members:
+                # The names are already known to be safe. This also covers symlinks that
+                # exist in the output folder and lead out of it.
+                try:
+                    tarfile.data_filter(member, str(output_dir))
+                except tarfile.FilterError as e:
+                    raise ArchiveError(f"Unsafe path in archive: {e}") from e
+
+            output_dir.mkdir(parents=True, exist_ok=True)
+            tar.extractall(output_dir, members=members, filter="data")
 
             for member in members:
                 if member.isfile():
@@ -240,7 +476,6 @@ class MultiPartQrProcessor:
 
 
 if __name__ == "__main__":
-    import os
     import random
     import shutil
     import tempfile
