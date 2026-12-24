@@ -46,14 +46,26 @@ class GenerateTab(ttk.Frame):
         )
         self.entry_password.grid(row=0, column=1, padx=5, pady=5, sticky="we")
 
+        # There is no password recovery, so a typo would make the data unreadable.
+        self.label_password_repeat = ttk.Label(self, text="Repeat password:")
+        self.label_password_repeat.grid(row=1, column=0, padx=5, pady=5, sticky=tkinter.E)
+
+        self.password_repeat_var = tkinter.StringVar(self, "")
+        self.entry_password_repeat = ttk.Entry(
+            self, width=25,
+            show='*',
+            textvariable=self.password_repeat_var
+        )
+        self.entry_password_repeat.grid(row=1, column=1, padx=5, pady=5, sticky="we")
+
         self.label_filename = ttk.Label(self, text="Files/Folder:")
-        self.label_filename.grid(row=1, column=0, padx=5, pady=5, sticky=tkinter.E)
+        self.label_filename.grid(row=2, column=0, padx=5, pady=5, sticky=tkinter.E)
 
         self.entry_filename = ttk.Entry(self, width=35, state="readonly")
-        self.entry_filename.grid(row=1, column=1, padx=5, pady=5, sticky="we")
+        self.entry_filename.grid(row=2, column=1, padx=5, pady=5, sticky="we")
 
         button_frame = ttk.Frame(self)
-        button_frame.grid(row=1, column=2, padx=5, pady=5)
+        button_frame.grid(row=2, column=2, padx=5, pady=5)
 
         self.button_browse_files = ttk.Button(
             button_frame, text="Browse Files",
@@ -72,13 +84,13 @@ class GenerateTab(ttk.Frame):
             if DND_SUPPORTED else ""
         )
         self.dnd_hint_label = ttk.Label(self, text=hint_text, foreground="gray")
-        self.dnd_hint_label.grid(row=2, column=1, padx=5, sticky="w")
+        self.dnd_hint_label.grid(row=3, column=1, padx=5, sticky="w")
 
         self.button_generate = ttk.Button(
             self, text="Generate QR",
             command=self.click_button_generate
         )
-        self.button_generate.grid(row=3, column=2, padx=5, pady=15, sticky="e")
+        self.button_generate.grid(row=4, column=2, padx=5, pady=15, sticky="e")
 
         self.columnconfigure(1, weight=1, minsize=140)
 
@@ -99,6 +111,9 @@ class GenerateTab(ttk.Frame):
     def _validate_inputs(self, check_filename=True):
         if not self.password_var.get():
             messagebox.showerror("Error", "Please enter a password.")
+            return False
+        if self.password_var.get() != self.password_repeat_var.get():
+            messagebox.showerror("Error", "The passwords do not match.")
             return False
         if check_filename and not self.selected_paths:
             messagebox.showerror("Error", "Please select file(s) or a folder.")

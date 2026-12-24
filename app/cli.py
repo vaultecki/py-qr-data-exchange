@@ -27,6 +27,62 @@ def warn_many_parts(total_parts: int) -> bool:
     return True
 
 
+def read_password_file(filename: str) -> str:
+    """Reads the password from a file, or from standard input for "-"."""
+    data = sys.stdin.buffer.read() if filename == "-" else Path(filename).read_bytes()
+    password = data.decode("utf-8-sig")
+    # Only the line break at the end is dropped; spaces may be part of the password.
+    password = password.removesuffix("\n").removesuffix("\r")
+    if "\n" in password or "\r" in password:
+        raise ValueError("it must contain the password on a single line")
+    return password
+
+
+def get_password(args, repeat: bool = False) -> str | None:
+    """
+    Returns the password, or None (after logging why) if there is no usable one.
+
+    With `repeat`, a password that is typed in has to be entered twice.
+    """
+    if args.password_file:
+        try:
+            password = read_password_file(args.password_file)
+        except UnicodeDecodeError:
+            # The original message would contain parts of the password.
+            logger.error("Cannot read password file: it is not UTF-8 text")
+            return None
+        except (OSError, ValueError) as e:
+            logger.error(f"Cannot read password file: {e}")
+            return None
+    elif args.password:
+        password = args.password
+    else:
+        password = getpass.getpass("Enter password: ")
+        if password and repeat and getpass.getpass("Repeat password: ") != password:
+            logger.error("The passwords do not match.")
+            return None
+
+    if not password:
+        logger.error("Password cannot be empty.")
+        return None
+    return password
+
+
+def add_password_arguments(parser):
+    """Adds the options for the password; without them it is asked for."""
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        '--password-file',
+        metavar='FILE',
+        help='Read the password from the only line of this file ("-" for standard input)'
+    )
+    group.add_argument(
+        '-p', '--password',
+        help='Password. Not recommended: visible in the shell history and process list. '
+             'Leave it out to be asked for the password, or use --password-file'
+    )
+
+
 def generate_qr(args):
     """Generates QR code(s) from one or more files/directories."""
     input_paths = [Path(p) for p in args.input]
@@ -36,11 +92,9 @@ def generate_qr(args):
             logger.error(f"Input path not found: {input_path}")
             return 1
 
-    # Request password
-    password = args.password or getpass.getpass("Enter password: ")
-
-    if not password:
-        logger.error("Password cannot be empty.")
+    # There is no password recovery, so a typo would make the data unreadable.
+    password = get_password(args, repeat=True)
+    if password is None:
         return 1
 
     try:
@@ -123,10 +177,8 @@ def read_qr(args):
 
         # If --output provided, decrypt and extract directly
         if args.output:
-            password = args.password or getpass.getpass("Enter password: ")
-
-            if not password:
-                logger.error("Password cannot be empty.")
+            password = get_password(args)
+            if password is None:
                 return 1
 
             try:
@@ -187,10 +239,8 @@ def decrypt_text(args):
         logger.error("Output directory must be specified (--output).")
         return 1
 
-    password = args.password or getpass.getpass("Enter password: ")
-
-    if not password:
-        logger.error("Password cannot be empty.")
+    password = get_password(args)
+    if password is None:
         return 1
 
     try:
@@ -222,6 +272,9 @@ Examples:
 
   # Generate QR code(s) from multiple files and/or a folder
   %(prog)s generate -i file_a.txt file_b.pdf some_folder/
+
+  # Read the password from a file, e.g. in scripts
+  %(prog)s generate -i small_file.txt --password-file password.txt
 
   # Read QR code(s) and extract to a folder
   %(prog)s read -i qrcode.png -o restored/
@@ -260,10 +313,7 @@ Examples:
         '-o', '--output',
         help='Output file/prefix for QR code(s) (default: derived from input)'
     )
-    generate_parser.add_argument(
-        '-p', '--password',
-        help='Password (will be requested interactively if not provided)'
-    )
+    add_password_arguments(generate_parser)
     generate_parser.add_argument(
         '--max-size',
         type=int,
@@ -295,10 +345,7 @@ Examples:
         '-o', '--output',
         help='Output directory (automatically decrypts and extracts here if provided).'
     )
-    read_parser.add_argument(
-        '-p', '--password',
-        help='Password (will be requested interactively if not provided)'
-    )
+    add_password_arguments(read_parser)
     read_parser.add_argument(
         '--show-text',
         action='store_true',
@@ -324,10 +371,7 @@ Examples:
         required=True,
         help='Output directory to extract the recovered files/folders into.'
     )
-    decrypt_parser.add_argument(
-        '-p', '--password',
-        help='Password (will be requested interactively if not provided)'
-    )
+    add_password_arguments(decrypt_parser)
 
     args = parser.parse_args()
 
@@ -336,6 +380,12 @@ Examples:
     if not args.command:
         parser.print_help()
         return 1
+
+    if args.password:
+        logger.warning(
+            "A password given with -p/--password is visible in the shell history and process "
+            "list. Leave it out to be asked for it, or use --password-file."
+        )
 
     # Execute the corresponding command
     if args.command == 'generate':

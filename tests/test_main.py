@@ -31,6 +31,11 @@ def stub_messageboxes(monkeypatch):
     monkeypatch.setattr(extra_windows.messagebox, "showwarning", lambda *a, **k: None)
 
 
+def enter_password(gui, password, repeated=None):
+    gui.generate_tab.password_var.set(password)
+    gui.generate_tab.password_repeat_var.set(password if repeated is None else repeated)
+
+
 def test_read_qr_button_was_removed():
     # Regression guard: the single-image "Read QR" button/handler was intentionally
     # removed once ReadWindow (now ReadTab) could add QR images itself.
@@ -67,11 +72,27 @@ def test_validate_inputs_requires_password(gui):
 
 
 def test_validate_inputs_requires_selected_paths_for_generate(gui):
-    gui.generate_tab.password_var.set("pw123")
+    enter_password(gui, "pw123")
     assert gui.generate_tab._validate_inputs() is False
 
     gui.generate_tab.selected_paths = ["/some/file.txt"]
     assert gui.generate_tab._validate_inputs() is True
+
+
+@pytest.mark.parametrize("repeated", ["", "pw124", "pw123 "])
+def test_generate_requires_matching_passwords(gui, monkeypatch, repeated):
+    errors, started = [], []
+    monkeypatch.setattr(extra_windows.messagebox, "showerror", lambda *a: errors.append(a))
+    monkeypatch.setattr(
+        gui.generate_tab.controller, "generate_qr_async", lambda *a, **k: started.append(a)
+    )
+    gui.generate_tab.selected_paths = ["/some/file.txt"]
+    enter_password(gui, "pw123", repeated)
+
+    gui.generate_tab.click_button_generate()
+
+    assert errors == [("Error", "The passwords do not match.")]
+    assert started == []
 
 
 def test_browse_files_updates_selection_and_display(gui, monkeypatch, tmp_path):
@@ -114,7 +135,7 @@ def test_browse_folder_updates_selection_and_display(gui, monkeypatch, tmp_path)
 def test_click_button_generate_opens_qr_window_on_success(gui, monkeypatch, tmp_path, password):
     f = tmp_path / "file.txt"
     f.write_text("gui generate test")
-    gui.generate_tab.password_var.set(password)
+    enter_password(gui, password)
     gui.generate_tab.selected_paths = [str(f)]
 
     opened = {}
@@ -133,7 +154,7 @@ def test_click_button_generate_opens_qr_window_on_success(gui, monkeypatch, tmp_
 
 
 def test_click_button_generate_shows_error_on_failure(gui, monkeypatch, tmp_path, password):
-    gui.generate_tab.password_var.set(password)
+    enter_password(gui, password)
     gui.generate_tab.selected_paths = [str(tmp_path / "does-not-exist.txt")]
 
     shown = {}
@@ -153,7 +174,7 @@ def test_click_button_generate_shows_error_on_failure(gui, monkeypatch, tmp_path
 def test_generating_many_parts_asks_first(gui, monkeypatch, tmp_path, password, confirmed):
     f = tmp_path / "file.txt"
     f.write_text("x")
-    gui.generate_tab.password_var.set(password)
+    enter_password(gui, password)
     gui.generate_tab.selected_paths = [str(f)]
 
     questions, opened, errors = [], [], []
