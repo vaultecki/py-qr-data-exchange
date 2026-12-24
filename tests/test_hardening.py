@@ -11,6 +11,7 @@ import os
 import tarfile
 import tracemalloc
 import zlib
+from pathlib import PurePosixPath, PureWindowsPath
 
 import msgpack
 import pytest
@@ -356,3 +357,44 @@ def test_generate_stores_hard_links_as_regular_files(tmp_path, password):
     assert sorted((p.name, p.read_text()) for p in extracted) == [
         ("a.txt", "content"), ("b.txt", "content"),
     ]
+
+
+# --- path traversal ---
+
+@pytest.mark.parametrize("name", [
+    "../evil.txt", "a/../../evil.txt", "a/../evil.txt", "..", "/evil.txt", "//evil.txt",
+])
+@pytest.mark.parametrize("member_type", [tarfile.REGTYPE, tarfile.DIRTYPE])
+def test_path_traversal_is_refused(tmp_path, name, member_type):
+    tar_bytes = make_tar(GOOD_FILE, (name, member_type, {}))
+    assert_refused(tar_bytes, tmp_path / "out", "Unsafe path")
+    assert not (tmp_path / "evil.txt").exists()
+
+
+@pytest.mark.parametrize("name", [
+    "..\\evil.txt", "a\\..\\..\\evil.txt", "C:\\evil.txt", "C:evil.txt", "\\evil.txt",
+    "\\\\server\\share\\evil.txt", "file.txt:stream",
+])
+def test_windows_paths_are_only_dangerous_on_windows(name):
+    assert not MultiPartQrProcessor._is_safe_name(name, PureWindowsPath)
+    assert MultiPartQrProcessor._is_safe_name(name, PurePosixPath)
+
+
+@pytest.mark.parametrize("path_type", [PurePosixPath, PureWindowsPath])
+def test_harmless_names_are_accepted(path_type):
+    for name in ["", "a.txt", "a/b.txt", "..a/b..", "...", "Ümlaut mit Leerzeichen.txt"]:
+        assert MultiPartQrProcessor._is_safe_name(name, path_type)
+    assert not MultiPartQrProcessor._is_safe_name("a\0b", path_type)
+
+
+def test_existing_symlink_in_output_folder_is_not_followed_outside(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    symlink_or_skip(out / "link", outside)
+    tar_bytes = make_tar(GOOD_FILE, ("link/evil.txt", tarfile.REGTYPE, {}))
+    with pytest.raises(ArchiveError, match="Unsafe path"):
+        MultiPartQrProcessor.extract_tar(tar_bytes, out)
+    assert not list(outside.iterdir())
+    assert not (out / "good.txt").exists()

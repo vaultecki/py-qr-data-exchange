@@ -9,7 +9,7 @@ import math
 import os
 import tarfile
 from collections.abc import Sequence
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import msgpack
 import nacl.secret
@@ -373,10 +373,24 @@ class MultiPartQrProcessor:
         return members
 
     @staticmethod
-    def _check_member(member: tarfile.TarInfo) -> None:
+    def _is_safe_name(name: str, path_type: type[PurePath] = PurePath) -> bool:
+        """
+        Whether a name stays inside the output folder, by the rules of the current system:
+        a backslash or colon is harmless on Linux, but not on Windows.
+        """
+        path = path_type(name)
+        if path.anchor or ".." in path.parts or "\0" in name:
+            return False
+        # On Windows, "file.txt:stream" would write to a hidden alternate data stream.
+        return not (isinstance(path, PureWindowsPath) and ":" in name)
+
+    @classmethod
+    def _check_member(cls, member: tarfile.TarInfo) -> None:
         name = member.name
         if len(name) > MAX_MEMBER_NAME_LENGTH:
             raise ArchiveError(f"Name in archive is too long: {name[:50]!r}...")
+        if not cls._is_safe_name(name):
+            raise ArchiveError(f"Unsafe path in archive: {name!r}")
         if member.size < 0:
             raise ArchiveError(f"Invalid size in archive: {name!r}")
         if member.issym() or member.islnk():
@@ -399,6 +413,8 @@ class MultiPartQrProcessor:
             # Everything is checked before the first write, so a refused archive leaves no traces.
             members = cls._checked_members(tar, tar_bytes)
             for member in members:
+                # The names are already known to be safe. This also covers symlinks that
+                # exist in the output folder and lead out of it.
                 try:
                     tarfile.data_filter(member, str(output_dir))
                 except tarfile.FilterError as e:
